@@ -9,6 +9,7 @@ import { buildWorkbook } from './xlsx-export.js';
 import { parseZones, round3 } from '../public/js/text.js';
 
 const SESSION_MS = 12 * 60 * 60 * 1000;
+const RESET_MESSAGE = 'El administrador reinició este inventario. Esta captura anterior ya no se envía.';
 
 function nowIso() {
   return new Date().toISOString();
@@ -78,6 +79,8 @@ function mapSession(row) {
     status: row.status,
     createdAt: row.created_at,
     closedAt: row.closed_at,
+    epoch: Number(row.count_epoch || 0),
+    resetAt: row.reset_at || null,
   };
 }
 
@@ -131,6 +134,15 @@ FROM count_lines l
 JOIN participants p ON p.id = l.participant_id
 `;
 
+// ¿La captura se hizo después del último reinicio? Usa la hora del teléfono tal cual viene.
+function capturedAfterReset(input, resetAt) {
+  if (!resetAt) return false;
+  const raw = input?.capturedAt || input?.captured_at;
+  const date = new Date(raw || '');
+  if (Number.isNaN(date.getTime())) return false;
+  return date.toISOString() >= String(resetAt);
+}
+
 function captureTime(input) {
   const date = new Date(input || '');
   if (Number.isNaN(date.getTime())) return nowIso();
@@ -181,7 +193,7 @@ export function createService(db, catalogRef, { sessionSecret }) {
 
   async function mustSession(id) {
     const row = await db.get(
-      'SELECT id, name, session_date, status, created_at, closed_at FROM inventory_sessions WHERE id = ?',
+      'SELECT id, name, session_date, status, created_at, closed_at, count_epoch, reset_at FROM inventory_sessions WHERE id = ?',
       [id],
     );
     if (!row) throw httpError(404, 'No encontré ese inventario.');
@@ -330,7 +342,7 @@ export function createService(db, catalogRef, { sessionSecret }) {
 
     async listSessions() {
       const rows = await db.all(
-        'SELECT id, name, session_date, status, created_at, closed_at FROM inventory_sessions ORDER BY created_at DESC',
+        'SELECT id, name, session_date, status, created_at, closed_at, count_epoch, reset_at FROM inventory_sessions ORDER BY created_at DESC',
       );
       const total = catalog().articles.length;
       const list = [];
@@ -375,6 +387,41 @@ export function createService(db, catalogRef, { sessionSecret }) {
         });
       });
       return mapSession(await mustSession(id));
+    },
+
+    // Reiniciar inventario: borra todas sus capturas, pero conserva el inventario,
+    // los enlaces de participantes y sus zonas. Sube la "época" para que los teléfonos
+    // no vuelvan a subir capturas viejas de su cola sin señal.
+    async resetSession(id) {
+      await mustSession(id);
+      let deleted = 0;
+      let epoch = 0;
+      await db.transaction(async (tx) => {
+        const row = await tx.get('SELECT count_epoch FROM inventory_sessions WHERE id = ?', [id]);
+        epoch = Number(row?.count_epoch || 0) + 1;
+        const stamp = nowIso();
+        const lines = await tx.all('SELECT client_id FROM count_lines WHERE session_id = ?', [id]);
+        for (const line of lines) {
+          await tx.run(
+            `INSERT INTO reset_discards (session_id, client_id, discarded_at) VALUES (?, ?, ?)
+             ON CONFLICT (session_id, client_id) DO NOTHING`,
+            [id, line.client_id, stamp],
+          );
+        }
+        const result = await tx.run('DELETE FROM count_lines WHERE session_id = ?', [id]);
+        deleted = Number(result.changes || 0);
+        await tx.run('UPDATE inventory_sessions SET count_epoch = ?, reset_at = ? WHERE id = ?', [epoch, stamp, id]);
+        await audit(tx, {
+          sessionId: id,
+          actorType: 'admin',
+          actorName: 'Administrador',
+          action: 'inventario.reiniciar',
+          entity: 'inventario',
+          entityId: id,
+          detail: { capturasBorradas: deleted, epoca: epoch },
+        });
+      });
+      return { session: mapSession(await mustSession(id)), capturasBorradas: deleted, epoch };
     },
 
     async setSessionStatus(id, status) {
@@ -676,6 +723,28 @@ export function createService(db, catalogRef, { sessionSecret }) {
       };
     },
 
+    async catalogInfo() {
+      const meta = this.catalogMeta();
+      const source = await db.get('SELECT meta_value FROM app_meta WHERE key = ?', ['catalog_source']);
+      const seedVersion = await db.get('SELECT meta_value FROM app_meta WHERE key = ?', ['seed_version']);
+      return {
+        ...meta,
+        origen: source?.meta_value || 'seed',
+        seedVersion: seedVersion?.meta_value || '',
+      };
+    },
+
+    async auditCatalogReload(result) {
+      await audit(db, {
+        sessionId: null,
+        actorType: 'admin',
+        actorName: 'Administrador',
+        action: 'catalogo.incluido',
+        entity: 'catalogo',
+        detail: { antes: result.antes, articulos: result.articulos, equivalencias: result.equivalencias, semilla: result.seedVersion },
+      });
+    },
+
     async importCatalog(filename, buffer) {
       const parsed = await parseCatalogBuffer(filename, buffer);
       if (!parsed.articles.length && !parsed.equivalences.length) {
@@ -712,7 +781,7 @@ export function createService(db, catalogRef, { sessionSecret }) {
       const row = await db.get('SELECT * FROM participants WHERE token = ?', [token]);
       if (!row) throw httpError(404, 'Este enlace no es válido.');
       const sessionRow = await db.get(
-        'SELECT id, name, session_date, status, created_at, closed_at FROM inventory_sessions WHERE id = ?',
+        'SELECT id, name, session_date, status, created_at, closed_at, count_epoch, reset_at FROM inventory_sessions WHERE id = ?',
         [row.session_id],
       );
       if (!sessionRow) throw httpError(404, 'Este enlace no es válido.');
@@ -785,6 +854,8 @@ export function createService(db, catalogRef, { sessionSecret }) {
           name: ctx.session.name,
           date: ctx.session.date,
           status: ctx.session.status,
+          epoch: Number(ctx.session.epoch || 0),
+          resetAt: ctx.session.resetAt || null,
         },
         catalogVersion: catalog().version,
         lines,
@@ -807,6 +878,7 @@ export function createService(db, catalogRef, { sessionSecret }) {
       if (inputs.length > 100) throw httpError(400, 'Envía máximo 100 capturas a la vez.');
       const accepted = [];
       const rejected = [];
+      const discardedIds = [];
       const seen = new Set();
       for (const input of inputs) {
         const clientId = String(input?.clientId || input?.client_id || '').trim();
@@ -817,6 +889,29 @@ export function createService(db, catalogRef, { sessionSecret }) {
         seen.add(clientId);
         try {
           const prepared = prepareLine(input);
+          const currentEpoch = Number(ctx.session.epoch || 0);
+          if (currentEpoch > 0) {
+            const discarded = await db.get(
+              'SELECT client_id FROM reset_discards WHERE session_id = ? AND client_id = ?',
+              [ctx.session.id, prepared.clientId],
+            );
+            const rawEpoch = input?.epoch ?? input?.epoca;
+            const itemEpoch = rawEpoch === undefined || rawEpoch === null || rawEpoch === '' ? null : Number(rawEpoch);
+            let stale = Boolean(discarded);
+            if (!stale && itemEpoch !== null && Number.isFinite(itemEpoch) && itemEpoch < currentEpoch) {
+              // Época anterior: se descarta, salvo que se haya capturado DESPUÉS del reinicio
+              // (teléfono sin señal que siguió contando sin enterarse del reinicio).
+              stale = !capturedAfterReset(input, ctx.session.resetAt);
+            } else if (!stale && (itemEpoch === null || !Number.isFinite(itemEpoch)) && ctx.session.resetAt) {
+              // Sin época (teléfono con versión anterior): solo cuenta la hora en que se capturó.
+              stale = !capturedAfterReset(input, ctx.session.resetAt);
+            }
+            if (stale) {
+              discardedIds.push(prepared.clientId);
+              rejected.push({ clientId: prepared.clientId, error: RESET_MESSAGE, code: 'reiniciado' });
+              continue;
+            }
+          }
           const existing = await db.get(
             'SELECT id FROM count_lines WHERE participant_id = ? AND client_id = ?',
             [ctx.participant.id, prepared.clientId],
@@ -896,7 +991,7 @@ export function createService(db, catalogRef, { sessionSecret }) {
           capturedAt: line.capturedAt,
           voidReason: line.voidReason,
         }));
-      return { accepted, rejected, lines };
+      return { accepted, rejected, discarded: discardedIds, epoch: Number(ctx.session.epoch || 0), resetAt: ctx.session.resetAt || null, lines };
     },
 
     async voidOwnLine(token, clientId, reason) {

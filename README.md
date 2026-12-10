@@ -132,6 +132,14 @@ Salud del servicio: `GET /api/health`.
 
 Así se puede actualizar el catálogo subiendo un `seed/articulos.json` nuevo a GitHub sin tocar la contraseña ni los conteos. La semilla del 2026-12-10 sale de MyBusinessCedis (`dbo.prods` y `dbo.clavesadd`), sin costos ni precios.
 
+## Reiniciar inventario, subir la base y aviso de guardado
+
+- **Reiniciar inventario** (solo administrador): dentro de un inventario, botón rojo “Reiniciar inventario”. La ventana ofrece **Descargar respaldo (Excel)** y pide escribir **REINICIAR**. Borra todas las capturas de ese inventario, pero conserva el inventario, los enlaces de participantes y sus zonas. Queda en el historial como “Inventario reiniciado”.
+  - Cada inventario tiene una “época” (`count_epoch`) que sube en cada reinicio. El teléfono guarda la época con cada captura. Si el teléfono intenta subir una captura de una época anterior, el servidor la rechaza (`code: reiniciado`) salvo que se haya capturado después de la hora del reinicio (teléfono sin señal que siguió contando). Las capturas que ya estaban en el servidor al reiniciar quedan en `reset_discards` y nunca se vuelven a aceptar.
+  - Al volver a tener señal, el teléfono quita de su cola las capturas descartadas y las que ya estaban en el inventario, y avisa que el administrador reinició.
+- **Subir base (catálogo)**: tarjeta en la pantalla principal del administrador, antes de crear un inventario. Muestra cuántos artículos tiene el catálogo actual, cuándo se actualizó y de dónde viene. Permite subir Excel, CSV o JSON y confirma cuántos artículos se cargaron. **Cargar catálogo incluido (10 dic 2026, 3,084 artículos)** aplica el `seed/articulos.json` que viene con la app. En los dos casos las capturas se conservan.
+- **Pantalla de quien cuenta**: al guardar, aparece un aviso “✓ Guardado” que se cierra solo a los 1.5 segundos y no bloquea la pantalla. El foco vuelve al campo de búsqueda; si la cámara estaba abierta, sigue lista para el siguiente código. Se quitó la ventana de “éxito” que pedía tocar “Seguir contando”.
+
 ## Instalar en el teléfono
 
 La cámara solo funciona con HTTPS (Render ya lo da).

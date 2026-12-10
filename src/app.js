@@ -7,7 +7,7 @@ import multer from 'multer';
 import { openDatabase, migrate } from './db.js';
 import { createService, passwordsMatch, hashPassword, verifyPasswordHash } from './service.js';
 import { readCatalog } from './catalog-store.js';
-import { syncSeedCatalog } from './seed-sync.js';
+import { syncSeedCatalog, applyBundledSeed, bundledSeedInfo } from './seed-sync.js';
 import { httpError } from './http-error.js';
 
 const COOKIE = 'admin_session';
@@ -299,6 +299,13 @@ export async function createApp(options = {}) {
     res.json(await service.setSessionStatus(req.params.id, 'closed'));
   }));
 
+  app.post('/api/admin/sesiones/:id/reiniciar', requireAdmin, wrap(async (req, res) => {
+    if (String(req.body?.confirmacion || '').trim().toUpperCase() !== 'REINICIAR') {
+      throw httpError(400, 'Escribe REINICIAR para confirmar.');
+    }
+    res.json(await service.resetSession(req.params.id));
+  }));
+
   app.post('/api/admin/sesiones/:id/reabrir', requireAdmin, wrap(async (req, res) => {
     res.json(await service.setSessionStatus(req.params.id, 'open'));
   }));
@@ -386,9 +393,9 @@ export async function createApp(options = {}) {
     res.send(file.buffer);
   }));
 
-  app.get('/api/admin/catalogo', requireAdmin, (req, res) => {
-    res.json(service.catalogMeta());
-  });
+  app.get('/api/admin/catalogo', requireAdmin, wrap(async (req, res) => {
+    res.json({ ...(await service.catalogInfo()), incluido: await bundledSeedInfo(catalogPath) });
+  }));
 
   app.post('/api/admin/catalogo', requireAdmin, (req, res, next) => {
     upload.single('file')(req, res, (error) => {
@@ -399,6 +406,18 @@ export async function createApp(options = {}) {
     if (!req.file) throw httpError(400, 'Elige un archivo de catálogo.');
     const result = await service.importCatalog(req.file.originalname, req.file.buffer);
     res.json(result);
+  }));
+
+  // Catálogo incluido en la app: información para el botón y aplicación a petición del administrador.
+  app.get('/api/admin/catalogo/incluido', requireAdmin, wrap(async (req, res) => {
+    res.json({ incluido: await bundledSeedInfo(catalogPath) });
+  }));
+
+  app.post('/api/admin/catalogo/incluido', requireAdmin, wrap(async (req, res) => {
+    const result = await applyBundledSeed(db, catalogPath);
+    catalogRef.current = await readCatalog(db);
+    await service.auditCatalogReload(result);
+    res.json({ ok: true, ...result, version: catalogRef.current.version });
   }));
 
   app.get('/api/p/:token', wrap(async (req, res) => {

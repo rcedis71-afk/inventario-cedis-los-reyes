@@ -76,6 +76,29 @@ export function createOfflineQueue(storage, key = 'inv_queue_v1') {
       }
       await write(data);
     },
+    // Quita de la cola las capturas que el servidor descartó por un reinicio (enviadas o no).
+    async dropDiscarded(ids) {
+      const wanted = new Set(ids || []);
+      const data = await read();
+      const before = data.items.length;
+      data.items = data.items.filter((item) => !wanted.has(item.clientId));
+      await write(data);
+      return before - data.items.length;
+    },
+    // Tras un reinicio: quita las capturas que ya estaban en el inventario y las pendientes de una época anterior.
+    // Las pendientes capturadas DESPUÉS del reinicio (sin señal) se conservan y el servidor decide.
+    async applyReset(epoch, resetAt) {
+      const data = await read();
+      const before = data.items.length;
+      data.items = data.items.filter((item) => {
+        if (item.sync === 'synced') return false;
+        const itemEpoch = item.epoch === undefined || item.epoch === null ? 0 : Number(item.epoch);
+        if (itemEpoch >= epoch) return true;
+        return Boolean(resetAt && item.capturedAt && String(item.capturedAt) >= String(resetAt));
+      });
+      await write(data);
+      return before - data.items.length;
+    },
     async remove(clientId) {
       const data = await read();
       data.items = data.items.filter((item) => item.clientId !== clientId);

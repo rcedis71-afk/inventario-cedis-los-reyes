@@ -18,14 +18,42 @@ const ui = {
   blocked: '',
   flushing: false,
   hadOffline: false,
+  epoch: 0,
 };
 
-function toast(message) {
+function toast(message, ms = 2000) {
   const el = $('#toast');
   el.textContent = message;
   el.hidden = false;
   clearTimeout(toast._t);
-  toast._t = setTimeout(() => { el.hidden = true; }, 2000);
+  toast._t = setTimeout(() => { el.hidden = true; }, ms);
+}
+
+// Después de guardar: aviso breve (1.5 s) que no bloquea, y el foco vuelve a buscar/escanear.
+// Si la cámara está abierta, se queda lista para el siguiente código.
+function savedFeedback(message) {
+  toast(message, 1500);
+  const scannerOpen = !$('#dlgScan').hidden;
+  if (scannerOpen) return;
+  const active = document.activeElement;
+  if (active && active !== $('#q') && ['INPUT', 'TEXTAREA', 'SELECT'].includes(active.tagName) && !active.closest('#tabBuscar')) {
+    active.blur?.();
+  }
+  if ($('#tabBuscar').hidden) return; // está viendo "Mis conteos"
+  try { $('#q').focus({ preventScroll: true }); } catch { $('#q').focus(); }
+}
+
+async function checkEpoch(session) {
+  const serverEpoch = Number(session?.epoch || 0);
+  const stored = Number((await ui.storage.get(`epoch:${token}`)) ?? ui.epoch ?? 0);
+  if (serverEpoch > stored) {
+    const removed = await ui.queue.applyReset(serverEpoch, session?.resetAt || null);
+    if (removed > 0) toast(`El administrador reinició este inventario. Se quitaron ${removed} capturas anteriores.`, 4000);
+  }
+  if (serverEpoch >= stored) {
+    ui.epoch = serverEpoch;
+    await ui.storage.set(`epoch:${token}`, serverEpoch);
+  }
 }
 
 function fmt(n) {
@@ -220,10 +248,13 @@ async function flush() {
     }
     if (!res.ok) throw new Error(data.error || 'No se pudo enviar');
     await ui.queue.markSynced(data.accepted || []);
-    await ui.queue.markRejected(data.rejected || []);
+    await ui.queue.markRejected((data.rejected || []).filter((entry) => entry.code !== 'reiniciado'));
+    const dropped = await ui.queue.dropDiscarded(data.discarded || []);
+    if (dropped > 0) toast(`El administrador reinició este inventario. Se quitaron ${dropped} capturas anteriores de tu teléfono.`, 4000);
+    if (data.epoch !== undefined) await checkEpoch({ epoch: data.epoch, resetAt: data.resetAt });
     await ui.queue.mergeServer(data.lines || []);
     const left = await ui.queue.pending();
-    if (startedOffline && data.accepted?.length && left.length === 0) openSuccess('¡Sincronizado!', 'Lo que contaste sin señal ya está en el inventario.');
+    if (startedOffline && data.accepted?.length && left.length === 0) toast('¡Sincronizado! Lo que contaste sin señal ya está en el inventario.', 2500);
   } catch {
     ui.hadOffline = true;
   } finally {
@@ -233,11 +264,6 @@ async function flush() {
   }
 }
 
-function openSuccess(title, text) {
-  $('#okTitle').textContent = title;
-  $('#okText').textContent = text;
-  $('#dlgSuccess').hidden = false;
-}
 
 async function enterApp(profile) {
   ui.profile = profile;
@@ -248,6 +274,7 @@ async function enterApp(profile) {
   renderZones();
   show('screenApp');
   await loadCatalog(profile.catalogVersion);
+  await checkEpoch(profile.session);
   await ui.queue.mergeServer(profile.lines || []);
   renderResults();
   await renderMine();
@@ -310,10 +337,12 @@ async function saveCurrent() {
     unknown: Boolean(article.unknown),
     status: 'active',
     capturedAt: new Date().toISOString(),
+    epoch: ui.epoch,
   };
   await ui.queue.enqueue(line);
   $('#dlgCount').hidden = true;
-  toast('Guardado en este teléfono');
+  $('#q').value = '';
+  savedFeedback('✓ Guardado');
   await renderMine();
   await renderSync();
   flush();
@@ -338,9 +367,10 @@ async function saveUnknown() {
     unknown: true,
     status: 'active',
     capturedAt: new Date().toISOString(),
+    epoch: ui.epoch,
   });
   $('#dlgUnknown').hidden = true;
-  toast('Guardado en este teléfono');
+  savedFeedback('✓ Guardado');
   await renderSync();
   flush();
 }
@@ -498,12 +528,11 @@ function bind() {
   });
   $('#btnUnkSave').addEventListener('click', saveUnknown);
   $('#btnUnkClose').addEventListener('click', () => { $('#dlgUnknown').hidden = true; });
-  $('#btnOk').addEventListener('click', () => { $('#dlgSuccess').hidden = true; });
   $('#btnDone').addEventListener('click', async () => {
     await flush();
     const pending = await ui.queue.pending();
-    if (pending.length) openSuccess('Guardado en el teléfono', 'Cuando regrese la señal se enviará al inventario.');
-    else openSuccess('¡Listo!', 'Tu conteo ya está en el inventario del CEDIS.');
+    if (pending.length) toast('Guardado en el teléfono. Cuando regrese la señal se enviará al inventario.', 2500);
+    else toast('¡Listo! Tu conteo ya está en el inventario del CEDIS.', 2500);
   });
   $('#myList').addEventListener('click', async (event) => {
     const button = event.target.closest('[data-void]');

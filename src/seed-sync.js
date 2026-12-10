@@ -82,3 +82,45 @@ export async function syncSeedCatalog(db, catalogPath, log = console) {
   }
   return load('reemplazado');
 }
+
+/**
+ * Aplica el catálogo incluido (seed/articulos.json) cuando el administrador lo pide.
+ * Solo reemplaza artículos y equivalencias; las capturas de conteo no se tocan.
+ */
+export async function applyBundledSeed(db, catalogPath) {
+  if (!fs.existsSync(catalogPath)) {
+    throw new Error(`No encontré el catálogo incluido en ${catalogPath}`);
+  }
+  const buffer = fs.readFileSync(catalogPath);
+  const { hash, label } = seedInfo(buffer);
+  const parsed = await parseCatalogBuffer(path.basename(catalogPath), buffer);
+  if (!parsed.articles.length) {
+    const error = new Error('El catálogo incluido no tiene artículos.');
+    error.status = 400;
+    throw error;
+  }
+  const before = await db.get('SELECT COUNT(*) AS n FROM articles');
+  await writeCatalog(db, parsed);
+  await setMeta(db, SEED_HASH_KEY, hash);
+  await setMeta(db, SEED_VERSION_KEY, label);
+  await setMeta(db, SOURCE_KEY, 'seed');
+  return {
+    antes: Number(before?.n || 0),
+    articulos: parsed.articles.length,
+    equivalencias: parsed.equivalences.length,
+    seedVersion: label,
+  };
+}
+
+export async function bundledSeedInfo(catalogPath) {
+  if (!fs.existsSync(catalogPath)) return null;
+  const buffer = fs.readFileSync(catalogPath);
+  const { label } = seedInfo(buffer);
+  try {
+    const payload = JSON.parse(buffer.toString('utf8'));
+    const n = Array.isArray(payload?.articulos) ? payload.articulos.length : Number(payload?.total || 0);
+    return { version: label, articulos: n };
+  } catch {
+    return { version: label, articulos: 0 };
+  }
+}

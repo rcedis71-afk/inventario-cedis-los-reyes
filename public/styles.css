@@ -313,6 +313,7 @@ nav.bottom button.active { color: var(--red); }
 #reader video { width: 100% !important; }
 .scan-msg { color: #fff; text-align: center; font-size: 20px; font-weight: 800; margin: 12px 0; min-height: 28px; }
 .toast {
+  pointer-events: none;
   position: fixed;
   left: 50%;
   transform: translateX(-50%);
@@ -334,3 +335,15 @@ nav.bottom button.active { color: var(--red); }
   .kpis { grid-template-columns: repeat(4, 1fr); }
   .sheet { border-radius: 22px; margin-bottom: 24px; }
 }
+
+.ok-box {
+  background: #e8f7e8;
+  border: 2px solid #2e8b2e;
+  color: #1d5c1d;
+  border-radius: 14px;
+  padding: 10px 12px;
+  margin: 8px 0;
+  font-weight: 700;
+}
+.catalog-card { border: 3px solid var(--red); }
+.btn.big { font-size: 20px; min-height: 60px; }

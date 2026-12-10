@@ -104,6 +104,13 @@ CREATE TABLE IF NOT EXISTS audit_log (
 );
 
 CREATE INDEX IF NOT EXISTS idx_audit_session ON audit_log(session_id, created_at);
+
+CREATE TABLE IF NOT EXISTS reset_discards (
+  session_id TEXT NOT NULL,
+  client_id TEXT NOT NULL,
+  discarded_at TEXT NOT NULL,
+  PRIMARY KEY (session_id, client_id)
+);
 `;
 
 function sslOption(connectionString) {
@@ -236,4 +243,18 @@ export async function openDatabase({ databaseUrl, sqlitePath }) {
 export async function migrate(db) {
   const statements = SCHEMA.split(';').map((part) => part.trim()).filter(Boolean);
   for (const statement of statements) await db.exec(statement);
+  await ensureColumn(db, 'inventory_sessions', 'count_epoch', 'INTEGER NOT NULL DEFAULT 0');
+  await ensureColumn(db, 'inventory_sessions', 'reset_at', 'TEXT');
+}
+
+// Agrega una columna si no existe (SQLite y Postgres).
+export async function ensureColumn(db, table, column, definition) {
+  if (db.driver === 'postgres') {
+    await db.exec(`ALTER TABLE ${table} ADD COLUMN IF NOT EXISTS ${column} ${definition}`);
+    return;
+  }
+  const cols = await db.all(`PRAGMA table_info(${table})`);
+  if (!cols.some((col) => col.name === column)) {
+    await db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+  }
 }

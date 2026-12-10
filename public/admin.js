@@ -14,6 +14,8 @@ const state = {
   capturas: [],
   historial: [],
   catalogo: null,
+  resetText: '',
+  uploadMsg: '',
   needsSetup: false,
   canChangePassword: false,
   q: '',
@@ -132,6 +134,36 @@ function passwordCard() {
     </form>`;
 }
 
+function fechaHora(iso) {
+  const date = new Date(iso || '');
+  if (Number.isNaN(date.getTime())) return '';
+  return date.toLocaleString('es-MX', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+}
+
+function bundledLabel(incluido) {
+  if (!incluido) return 'Cargar catálogo incluido';
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(incluido.version || '');
+  const fecha = m ? `${Number(m[3])} ${['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'][Number(m[2]) - 1]} ${m[1]}` : (incluido.version || '');
+  return `Cargar catálogo incluido${fecha ? ` (${fecha}` : ''}${fecha ? ', ' : ' ('}${fmt(incluido.articulos)} artículos)`;
+}
+
+function catalogCard() {
+  const cat = state.catalogo || {};
+  const origen = cat.origen === 'manual' ? 'subido por el administrador' : 'incluido en la app';
+  return `<section class="card catalog-card">
+      <h2>Subir base (catálogo)</h2>
+      <p class="lead">Catálogo actual: <b>${fmt(cat.articulos)} artículos</b> · ${fmt(cat.equivalencias)} presentaciones de caja</p>
+      <p class="muted">Actualizado: ${esc(fechaHora(cat.version) || '—')} · Origen: ${esc(origen)}</p>
+      ${state.uploadMsg ? `<div class="ok-box">${esc(state.uploadMsg)}</div>` : ''}
+      <form data-action="upload">
+        <label>Archivo de la base (Excel, CSV o JSON)<input name="file" type="file" accept=".xlsx,.csv,.json,application/json" required></label>
+        <button class="btn primary block big" type="submit">Subir base (catálogo)</button>
+      </form>
+      <p class="muted">Reemplaza el catálogo. Las capturas que ya existan se conservan. Las columnas de costo o precio se ignoran.</p>
+      <button class="btn yellow block" type="button" data-action="load-bundled">${esc(bundledLabel(cat.incluido))}</button>
+    </section>`;
+}
+
 function homeView() {
   const cards = state.sessions.length ? state.sessions.map((session) => {
     const pct = session.articlesTotal ? Math.round(session.articlesCounted / session.articlesTotal * 1000) / 10 : 0;
@@ -149,6 +181,7 @@ function homeView() {
     <main>
       <h1>Inventarios</h1>
       ${state.error ? `<div class="error">${esc(state.error)}</div>` : ''}
+      ${catalogCard()}
       <form class="card" data-action="create-session">
         <h2>Nuevo inventario</h2>
         <label>Nombre<input name="name" required maxlength="120" placeholder="Ej. Conteo de diciembre"></label>
@@ -189,6 +222,7 @@ function sessionHead() {
           ? '<button class="btn ghost" data-action="reopen" type="button">Reabrir</button>'
           : '<button class="btn danger" data-action="close-session" type="button">Cerrar inventario</button>'}
         <a class="btn yellow" href="/api/admin/sesiones/${esc(state.sessionId)}/export.xlsx">Exportar Excel</a>
+        <button class="btn danger" data-action="ask-reset" type="button">Reiniciar inventario</button>
         <button class="btn ghost" data-action="refresh" type="button">Actualizar</button>
       </div>
       ${state.error ? `<div class="error">${esc(state.error)}</div>` : ''}
@@ -302,8 +336,13 @@ function capturasTab() {
 
 function historialTab() {
   if (!state.historial.length) return `<div class="empty"><img src="/brand/massito.png" alt="Massito"><p>El historial está vacío.</p></div>`;
-  return state.historial.map((event) => `<div class="item"><div class="grow"><div class="desc">${esc(event.action)}</div>
-    <div class="meta">${esc(event.actorName || '')} · ${hora(event.createdAt)}${event.detail?.reason ? ` · ${esc(event.detail.reason)}` : ''}</div></div></div>`).join('');
+  return state.historial.map((event) => {
+    const label = event.action === 'inventario.reiniciar' ? 'Inventario reiniciado' : event.action;
+    const extra = event.action === 'inventario.reiniciar' && event.detail?.capturasBorradas !== undefined
+      ? ` · ${fmt(event.detail.capturasBorradas)} capturas borradas` : '';
+    return `<div class="item"><div class="grow"><div class="desc">${esc(label)}</div>
+    <div class="meta">${esc(event.actorName || '')} · ${hora(event.createdAt)}${extra}${event.detail?.reason ? ` · ${esc(event.detail.reason)}` : ''}</div></div></div>`;
+  }).join('');
 }
 
 function catalogoTab() {
@@ -322,6 +361,22 @@ function catalogoTab() {
 function modal() {
   if (!state.modal) return '';
   const modal = state.modal;
+  if (modal.type === 'reset') {
+    const ok = state.resetText.trim().toUpperCase() === 'REINICIAR';
+    return `<div class="modal"><form class="sheet" data-action="confirm-reset">
+      <h2>Reiniciar inventario</h2>
+      <p>Se borrarán <b>todas las capturas</b> de “${esc(state.resumen?.session?.name || 'este inventario')}” (${fmt(state.resumen?.progress?.activeLines)} capturas activas).</p>
+      <p>El inventario, los enlaces de los participantes y sus zonas <b>se conservan</b>: los enlaces siguen funcionando y cada teléfono quitará de su cola las capturas anteriores al reinicio.</p>
+      <p class="muted">Antes de reiniciar puedes descargar un respaldo en Excel.</p>
+      <a class="btn yellow block" href="/api/admin/sesiones/${esc(state.sessionId)}/export.xlsx">Descargar respaldo (Excel)</a>
+      <label>Escribe <b>REINICIAR</b> para confirmar
+        <input id="resetConfirm" name="confirmacion" autocomplete="off" autocapitalize="characters" value="${esc(state.resetText)}">
+      </label>
+      ${state.error ? `<div class="error">${esc(state.error)}</div>` : ''}
+      <button id="resetGo" class="btn danger block" type="submit" ${ok ? '' : 'disabled'}>Reiniciar inventario</button>
+      <button class="btn ghost block" type="button" data-action="modal-close">Cancelar</button>
+    </form></div>`;
+  }
   if (modal.type === 'edit') {
     return `<div class="modal"><form class="sheet" data-action="save-edit">
       <h2>Corregir captura</h2>
@@ -403,7 +458,10 @@ async function loadTab() {
 async function refresh(full = true) {
   state.error = '';
   try {
-    if (state.view === 'home') await loadSessions();
+    if (state.view === 'home') {
+      await loadSessions();
+      try { state.catalogo = await api('/api/admin/catalogo'); } catch { /* se muestra sin datos */ }
+    }
     if (state.view === 'session') {
       await loadResumen();
       if (full) await loadTab();
@@ -472,10 +530,23 @@ app.addEventListener('submit', async (event) => {
     }
     if (action === 'upload') {
       const file = new FormData(form);
-      await api('/api/admin/catalogo', { method: 'POST', body: file });
-      toast('Catálogo actualizado');
+      const result = await api('/api/admin/catalogo', { method: 'POST', body: file });
+      state.uploadMsg = `Listo: la base se cargó con ${fmt(result.articulos)} artículos y ${fmt(result.equivalencias)} presentaciones de caja. Las capturas se conservan.`;
+      toast('Base cargada');
       state.catalogo = null;
       await refresh();
+      return;
+    }
+    if (action === 'confirm-reset') {
+      if (data.confirmacion.trim().toUpperCase() !== 'REINICIAR') throw new Error('Escribe REINICIAR para confirmar.');
+      const result = await api(`/api/admin/sesiones/${state.sessionId}/reiniciar`, {
+        method: 'POST',
+        body: { confirmacion: data.confirmacion },
+      });
+      state.modal = null;
+      state.resetText = '';
+      await refresh();
+      toast(`Inventario reiniciado: ${fmt(result.capturasBorradas)} capturas borradas`);
       return;
     }
     if (action === 'save-edit') {
@@ -575,8 +646,27 @@ app.addEventListener('click', async (event) => {
       paint();
       return;
     }
+    if (action === 'ask-reset') {
+      state.modal = { type: 'reset' };
+      state.resetText = '';
+      state.error = '';
+      paint();
+      return;
+    }
+    if (action === 'load-bundled') {
+      const incluido = state.catalogo?.incluido;
+      const label = bundledLabel(incluido).replace('Cargar ', '');
+      if (!confirm(`¿Cargar el ${label}? Reemplaza el catálogo actual. Las capturas se conservan.`)) return;
+      const result = await api('/api/admin/catalogo/incluido', { method: 'POST', body: {} });
+      state.uploadMsg = `Listo: se cargó el catálogo incluido (${fmt(result.articulos)} artículos, ${fmt(result.equivalencias)} presentaciones de caja). Antes había ${fmt(result.antes)}. Las capturas se conservan.`;
+      toast('Catálogo incluido cargado');
+      state.catalogo = null;
+      await refresh();
+      return;
+    }
     if (action === 'modal-close') {
       state.modal = null;
+      state.resetText = '';
       paint();
     }
   } catch (error) {
@@ -586,6 +676,12 @@ app.addEventListener('click', async (event) => {
 });
 
 app.addEventListener('input', (event) => {
+  if (event.target.id === 'resetConfirm') {
+    state.resetText = event.target.value;
+    const go = $('#resetGo');
+    if (go) go.disabled = state.resetText.trim().toUpperCase() !== 'REINICIAR';
+    return;
+  }
   if (event.target.id !== 'q' && event.target.id !== 'linea') return;
   if (event.target.id === 'q') state.q = event.target.value;
   if (event.target.id === 'linea') state.linea = event.target.value;
