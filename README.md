@@ -8,7 +8,7 @@ Los participantes no ven costos, precios ni la existencia del sistema. Eso solo 
 
 ## Qué puede hacer el administrador
 
-1. Entrar con la contraseña.
+1. Entrar con la contraseña. La primera vez, si todavía no hay contraseña, la app pide **Crear contraseña de administrador** (mínimo 8 caracteres, con confirmación). Después se entra normal, y desde la pantalla de inventarios se puede cambiar.
 2. Crear un inventario (nombre y fecha).
 3. Crear un enlace por persona. Puede asignar zonas (pasillo, rack, bodega). La persona escribe su nombre al abrir el enlace.
 4. Compartir el enlace o el código QR. Puede anular un enlace si ya no debe usarse.
@@ -38,7 +38,7 @@ La primera vez necesita señal para entrar y bajar el catálogo. Después puede 
 
 | Variable | Obligatoria | Para qué sirve |
 |---|---|---|
-| `ADMIN_PASSWORD` | Sí | Contraseña del único administrador. Mínimo 8 caracteres. |
+| `ADMIN_PASSWORD` | No | Contraseña del administrador. Si se define (mínimo 8 caracteres), se usa esta y la app no deja cambiarla. Si se deja vacía, el administrador crea su contraseña la primera vez que abre la app y queda guardada cifrada (scrypt) en la base. |
 | `SESSION_SECRET` | Recomendada | Secreto de la sesión. Si falta, al reiniciar hay que entrar otra vez. |
 | `DATABASE_URL` | En Render | Conexión a Postgres. Si no está, se usa SQLite. |
 | `SQLITE_PATH` | No | Archivo SQLite. Por defecto `data/inventario.sqlite`. |
@@ -53,12 +53,19 @@ Hay un ejemplo en `.env.example`. No subas el archivo `.env` al repositorio.
 
 ```bash
 npm ci
-export ADMIN_PASSWORD='una-clave-larga'
 export SESSION_SECRET='otro-secreto-largo'
 npm start
 ```
 
 Abre `http://localhost:3000`. La primera vez carga el catálogo de `seed/articulos.json` (el de la app v1, sin costos).
+
+## Contraseña del administrador
+
+- Si `ADMIN_PASSWORD` no está definida y todavía no hay contraseña guardada, la pantalla de administrador muestra **Crear contraseña de administrador** (mínimo 8 caracteres y confirmación). Se guarda cifrada con scrypt en la base (`app_meta`, clave `admin_password_hash`), nunca en claro.
+- Después de crearla, el formulario de creación se cierra: `POST /api/admin/configurar` responde 409. Las siguientes veces se entra con el formulario normal.
+- Con la sesión abierta, en la pantalla de inventarios hay **Cambiar contraseña de administrador** (pide la actual). Al cambiarla se cierran las demás sesiones de administrador.
+- Si `ADMIN_PASSWORD` sí está definida, se usa esa contraseña, no aparece el formulario de creación y no se puede cambiar desde la app.
+- Estado del acceso: `GET /api/admin/estado` (`needsSetup: true` cuando falta crear la contraseña).
 
 Pruebas:
 
@@ -71,7 +78,6 @@ npm test
 La imagen escucha en `0.0.0.0` y usa el puerto de la variable `PORT`.
 
 ```bash
-export ADMIN_PASSWORD='una-clave-larga'
 export SESSION_SECRET='otro-secreto-largo'
 docker compose up --build
 ```
@@ -98,7 +104,7 @@ El archivo `render.yaml` crea:
 - una base Postgres en el plan **free**, en la región Oregon
 - `DATABASE_URL` tomado de esa base
 - `SESSION_SECRET` generado por Render
-- `ADMIN_PASSWORD` vacío a propósito: lo escribes en el panel al crear el Blueprint y no queda en el repositorio
+- No hace falta `ADMIN_PASSWORD`: el Blueprint no pide ningún dato. La contraseña del administrador se crea la primera vez que se abre la app.
 
 Límites del plan gratuito que importan el día del inventario:
 
@@ -110,9 +116,9 @@ Pasos:
 
 1. Sube este repositorio a GitHub, GitLab o Bitbucket (Render lee el Blueprint desde ahí).
 2. Entra a Render y abre un Blueprint nuevo con la URL del repo: `https://dashboard.render.com/blueprint/new?repo=URL_HTTPS_DEL_REPO`
-3. Cuando lo pida, escribe `ADMIN_PASSWORD` (una clave larga). No la compartas con quienes cuentan.
-4. Aplica el Blueprint y espera a que el servicio y la base queden en verde.
-5. Abre la URL `https://….onrender.com`, entra con esa contraseña y crea el inventario.
+3. Aplica el Blueprint y espera a que el servicio y la base queden en verde. No pide contraseñas.
+4. Abre la URL `https://….onrender.com`. La primera vez aparece **Crear contraseña de administrador**: escribe una contraseña de al menos 8 caracteres, confírmala y guarda. No la compartas con quienes cuentan.
+5. Las siguientes veces entras con esa contraseña y creas el inventario. Para cambiarla, usa “Cambiar contraseña de administrador” en la pantalla de inventarios.
 
 Salud del servicio: `GET /api/health`.
 
@@ -140,7 +146,7 @@ Si el archivo trae artículos, reemplaza todo el catálogo. Si solo trae equival
 - Node.js y Express sirven la PWA y la API.
 - Postgres si existe `DATABASE_URL`; si no, SQLite (`better-sqlite3`).
 - Los enlaces de participante son aleatorios (192 bits). No se adivinan.
-- La contraseña del administrador se compara sin filtrar el tiempo de respuesta. Tras varios intentos fallidos, el acceso espera.
+- La contraseña del administrador se compara sin filtrar el tiempo de respuesta. Si se creó desde la app, se guarda cifrada con scrypt. Tras varios intentos fallidos, el acceso espera.
 - Cada captura lleva un identificador del teléfono. Si se envía dos veces (por la cola sin señal), cuenta una sola vez.
 - Montserrat va incluida para usarla sin internet. Licencia SIL OFL en `public/fonts/OFL.txt`.
 - El escáner es html5-qrcode (Apache 2.0, ver `public/lib/LICENSE-html5-qrcode.txt`).

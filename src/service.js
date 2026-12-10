@@ -19,6 +19,35 @@ export function passwordsMatch(input, expected) {
   return crypto.timingSafeEqual(left, right);
 }
 
+const SCRYPT = { N: 16384, r: 8, p: 1, keylen: 64 };
+
+function scryptAsync(password, salt, keylen, opts) {
+  return new Promise((resolve, reject) => {
+    crypto.scrypt(String(password), salt, keylen, { ...opts, maxmem: 64 * 1024 * 1024 }, (err, key) => {
+      if (err) reject(err);
+      else resolve(key);
+    });
+  });
+}
+
+// Formato guardado: scrypt$N$r$p$sal$hash (base64url). Nunca se guarda la contraseña en claro.
+export async function hashPassword(password) {
+  const salt = crypto.randomBytes(16);
+  const key = await scryptAsync(password, salt, SCRYPT.keylen, SCRYPT);
+  return ['scrypt', SCRYPT.N, SCRYPT.r, SCRYPT.p, salt.toString('base64url'), key.toString('base64url')].join('$');
+}
+
+export async function verifyPasswordHash(password, stored) {
+  const parts = String(stored || '').split('$');
+  if (parts.length !== 6 || parts[0] !== 'scrypt') return false;
+  const [, n, r, p, saltText, keyText] = parts;
+  const salt = Buffer.from(saltText, 'base64url');
+  const expected = Buffer.from(keyText, 'base64url');
+  if (!salt.length || !expected.length) return false;
+  const key = await scryptAsync(password, salt, expected.length, { N: Number(n), r: Number(r), p: Number(p) });
+  return crypto.timingSafeEqual(key, expected);
+}
+
 export function newToken(bytes = 24) {
   return crypto.randomBytes(bytes).toString('base64url');
 }
@@ -265,6 +294,7 @@ export function createService(db, catalogRef, { sessionSecret }) {
   return {
     reloadCatalog,
     passwordsMatch,
+    hashToken: hash,
 
     async login(password) {
       const token = newToken(32);

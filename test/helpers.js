@@ -20,7 +20,7 @@ export async function boot(catalog = fixture, extra = {}) {
   const catalogPath = extra.catalogPath || path.join(dir, 'articulos.json');
   if (!extra.catalogPath) fs.writeFileSync(catalogPath, JSON.stringify(catalog));
   const { app, close } = await createApp({
-    adminPassword: 'clave-prueba',
+    adminPassword: extra.adminPassword ?? 'clave-prueba',
     sessionSecret: 'secreto-de-prueba',
     sqlitePath: path.join(dir, 't.sqlite'),
     catalogPath,

@@ -14,6 +14,8 @@ const state = {
   capturas: [],
   historial: [],
   catalogo: null,
+  needsSetup: false,
+  canChangePassword: false,
   q: '',
   linea: '',
   error: '',
@@ -61,7 +63,7 @@ async function api(path, options = {}) {
   }
   const res = await fetch(path, { method: options.method || 'GET', headers, body, credentials: 'same-origin' });
   const data = await res.json().catch(() => ({}));
-  if (res.status === 401) {
+  if (res.status === 401 && state.me) {
     state.me = false;
     state.view = 'login';
     paint();
@@ -97,6 +99,39 @@ function loginView() {
   </section>`;
 }
 
+function setupView() {
+  return `<section class="login">${header()}
+    <main>
+      <img class="brand-logo" src="/brand/logo-supermass.png" alt="Super Mass">
+      <h1>Crear contraseña de administrador</h1>
+      <p class="lead">Primera vez: elige la contraseña del administrador (mínimo 8 caracteres). Guárdala en un lugar seguro.</p>
+      ${state.error ? `<div class="error">${esc(state.error)}</div>` : ''}
+      <form data-action="setup">
+        <label>Nueva contraseña
+          <input name="password" type="password" autocomplete="new-password" required minlength="8">
+        </label>
+        <label>Confirmar contraseña
+          <input name="confirm" type="password" autocomplete="new-password" required minlength="8">
+        </label>
+        <button class="btn primary block" type="submit">Guardar y entrar</button>
+      </form>
+      <div class="empty"><img src="/brand/massito.png" alt="Massito, mascota de Super Mass"></div>
+    </main>
+    <footer class="foot">SUPER MAR MASS · CEDIS LOS REYES · ALMACÉN E INVENTARIOS</footer>
+  </section>`;
+}
+
+function passwordCard() {
+  if (!state.canChangePassword) return '';
+  return `<form class="card" data-action="change-password">
+      <h2>Cambiar contraseña de administrador</h2>
+      <label>Contraseña actual<input name="current" type="password" autocomplete="current-password" required></label>
+      <label>Nueva contraseña<input name="password" type="password" autocomplete="new-password" required minlength="8"></label>
+      <label>Confirmar nueva contraseña<input name="confirm" type="password" autocomplete="new-password" required minlength="8"></label>
+      <button class="btn ghost block" type="submit">Cambiar contraseña</button>
+    </form>`;
+}
+
 function homeView() {
   const cards = state.sessions.length ? state.sessions.map((session) => {
     const pct = session.articlesTotal ? Math.round(session.articlesCounted / session.articlesTotal * 1000) / 10 : 0;
@@ -121,6 +156,7 @@ function homeView() {
         <button class="btn primary block" type="submit">Crear inventario</button>
       </form>
       ${cards}
+      ${passwordCard()}
     </main>`;
 }
 
@@ -307,7 +343,7 @@ function modal() {
 function paint() {
   const y = document.scrollingElement.scrollTop;
   let html = '';
-  if (!state.me) html = loginView();
+  if (!state.me) html = state.needsSetup ? setupView() : loginView();
   else if (state.view === 'home') html = homeView();
   else {
     const body = {
@@ -386,6 +422,27 @@ app.addEventListener('submit', async (event) => {
   const data = Object.fromEntries(new FormData(form).entries());
   try {
     state.error = '';
+    if (action === 'setup') {
+      if (data.password !== data.confirm) throw new Error('Las contraseñas no coinciden.');
+      await api('/api/admin/configurar', { method: 'POST', body: { password: data.password, confirm: data.confirm } });
+      state.needsSetup = false;
+      state.canChangePassword = true;
+      state.me = true;
+      state.view = 'home';
+      await refresh();
+      return;
+    }
+    if (action === 'change-password') {
+      if (data.password !== data.confirm) throw new Error('Las contraseñas no coinciden.');
+      await api('/api/admin/contrasena', {
+        method: 'POST',
+        body: { current: data.current, password: data.password, confirm: data.confirm },
+      });
+      form.reset();
+      toast('Contraseña cambiada');
+      paint();
+      return;
+    }
     if (action === 'login') {
       await api('/api/admin/login', { method: 'POST', body: { password: data.password } });
       state.me = true;
@@ -540,14 +597,18 @@ app.addEventListener('input', (event) => {
 async function boot() {
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
   try {
-    await api('/api/admin/yo');
-    state.me = true;
-    state.view = 'home';
-    await refresh();
-  } catch {
-    state.me = false;
-    paint();
-  }
+    const estado = await fetch('/api/admin/estado', { credentials: 'same-origin', cache: 'no-store' }).then((r) => r.json());
+    state.needsSetup = Boolean(estado.needsSetup);
+    state.canChangePassword = Boolean(estado.canChangePassword);
+    if (estado.loggedIn) {
+      state.me = true;
+      state.view = 'home';
+      await refresh();
+      return;
+    }
+  } catch { /* sin señal: se muestra el acceso normal */ }
+  state.me = false;
+  paint();
 }
 
 setInterval(() => {

@@ -5,7 +5,7 @@ import express from 'express';
 import compression from 'compression';
 import multer from 'multer';
 import { openDatabase, migrate } from './db.js';
-import { createService, passwordsMatch } from './service.js';
+import { createService, passwordsMatch, hashPassword, verifyPasswordHash } from './service.js';
 import { readCatalog, writeCatalog } from './catalog-store.js';
 import { parseCatalogBuffer } from './catalog-io.js';
 import { httpError } from './http-error.js';
@@ -107,7 +107,10 @@ export async function createApp(options = {}) {
   const catalogPath = options.catalogPath || process.env.CATALOG_PATH || path.join(root, 'seed', 'articulos.json');
   const adminPassword = options.adminPassword ?? process.env.ADMIN_PASSWORD ?? '';
   const sessionSecret = options.sessionSecret || process.env.SESSION_SECRET || cryptoRandom();
-  if (!adminPassword || String(adminPassword).length < 8) {
+  // ADMIN_PASSWORD es opcional. Si no está, la contraseña se crea en la primera visita
+  // (formulario "Crear contraseña de administrador") y se guarda cifrada (scrypt) en la base.
+  const envPassword = String(adminPassword || '');
+  if (envPassword && envPassword.length < 8) {
     throw new Error('ADMIN_PASSWORD debe tener al menos 8 caracteres.');
   }
 
@@ -175,16 +178,110 @@ export async function createApp(options = {}) {
     sendHtml(res, 'participante.html', { __START__: encodeURIComponent(start) });
   });
 
+  const META_KEY = 'admin_password_hash';
+
+  async function storedPasswordHash() {
+    const row = await db.get('SELECT meta_value FROM app_meta WHERE key = ?', [META_KEY]);
+    return row?.meta_value || '';
+  }
+
+  async function passwordMode() {
+    if (envPassword) return 'env';
+    return (await storedPasswordHash()) ? 'db' : 'setup';
+  }
+
+  function checkNewPassword(password, confirm) {
+    if (typeof password !== 'string' || password.length < 8) {
+      throw httpError(400, 'La contraseña debe tener al menos 8 caracteres.');
+    }
+    if (password.length > 200) throw httpError(400, 'La contraseña es demasiado larga.');
+    if (confirm !== undefined && confirm !== password) {
+      throw httpError(400, 'Las contraseñas no coinciden.');
+    }
+  }
+
+  async function passwordIsValid(password) {
+    if (typeof password !== 'string' || !password) return false;
+    if (envPassword) return passwordsMatch(password, envPassword);
+    const stored = await storedPasswordHash();
+    if (!stored) return false;
+    return verifyPasswordHash(password, stored);
+  }
+
+  // Estado público del acceso de administrador (no revela la contraseña).
+  app.get('/api/admin/estado', wrap(async (req, res) => {
+    const mode = await passwordMode();
+    const admin = await service.adminFromToken(readCookie(req, COOKIE));
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      ok: true,
+      needsSetup: mode === 'setup',
+      passwordSource: mode === 'env' ? 'servidor' : (mode === 'db' ? 'base' : 'ninguna'),
+      canChangePassword: mode !== 'env',
+      loggedIn: Boolean(admin),
+    });
+  }));
+
+  // Primera vez: crear la contraseña. Solo funciona si no hay ADMIN_PASSWORD ni contraseña guardada.
+  app.post('/api/admin/configurar', wrap(async (req, res) => {
+    const ip = req.ip || req.socket.remoteAddress || 'local';
+    if (tooManyAttempts(ip)) throw httpError(429, 'Demasiados intentos. Espera unos minutos.');
+    const { password, confirm } = req.body || {};
+    const mode = await passwordMode();
+    if (mode !== 'setup') {
+      throw httpError(409, 'La contraseña de administrador ya está creada. Entra con ella.');
+    }
+    checkNewPassword(password, confirm);
+    const hashed = await hashPassword(password);
+    // Inserción solo si no existe: si dos personas envían al mismo tiempo, solo la primera gana.
+    const inserted = await db.run(
+      'INSERT INTO app_meta (key, meta_value) VALUES (?, ?) ON CONFLICT (key) DO NOTHING',
+      [META_KEY, hashed],
+    );
+    if (!inserted.changes) {
+      throw httpError(409, 'La contraseña de administrador ya está creada. Entra con ella.');
+    }
+    const session = await service.login();
+    setSessionCookie(res, req, session.token);
+    res.json({ ok: true });
+  }));
+
   app.post('/api/admin/login', wrap(async (req, res) => {
     const ip = req.ip || req.socket.remoteAddress || 'local';
     if (tooManyAttempts(ip)) throw httpError(429, 'Demasiados intentos. Espera unos minutos.');
+    if ((await passwordMode()) === 'setup') {
+      throw httpError(409, 'Todavía no hay contraseña de administrador. Créala primero.');
+    }
     const password = req.body?.password;
-    if (typeof password !== 'string' || !passwordsMatch(password, adminPassword)) {
+    if (!(await passwordIsValid(password))) {
       recordFailure(ip);
       throw httpError(401, 'Contraseña incorrecta.');
     }
-    const session = await service.login(password);
+    const session = await service.login();
     setSessionCookie(res, req, session.token);
+    res.json({ ok: true });
+  }));
+
+  // Cambiar la contraseña (solo con sesión de administrador). No aplica si la define ADMIN_PASSWORD.
+  app.post('/api/admin/contrasena', requireAdmin, wrap(async (req, res) => {
+    const ip = req.ip || req.socket.remoteAddress || 'local';
+    if (tooManyAttempts(ip)) throw httpError(429, 'Demasiados intentos. Espera unos minutos.');
+    if (envPassword) {
+      throw httpError(409, 'La contraseña está definida en el servidor (ADMIN_PASSWORD) y no se puede cambiar aquí.');
+    }
+    const { current, password, confirm } = req.body || {};
+    if (!(await passwordIsValid(current))) {
+      recordFailure(ip);
+      throw httpError(403, 'La contraseña actual no es correcta.');
+    }
+    checkNewPassword(password, confirm);
+    const hashed = await hashPassword(password);
+    await db.run(
+      'INSERT INTO app_meta (key, meta_value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET meta_value = excluded.meta_value',
+      [META_KEY, hashed],
+    );
+    // Cierra las demás sesiones de administrador; la actual sigue abierta.
+    await db.run('DELETE FROM admin_sessions WHERE token_hash <> ?', [service.hashToken(req.adminToken)]);
     res.json({ ok: true });
   }));
 
