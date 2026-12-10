@@ -233,7 +233,7 @@ test('carga el catálogo real del CEDIS', async () => {
   const ctx = await boot(null, { catalogPath: path.join(root, 'seed', 'articulos.json') });
   try {
     const health = await jfetch(`${ctx.base}/api/health`);
-    assert.equal(health.data.articulos, 2714);
+    assert.equal(health.data.articulos, 3084);
     const cookie = await login(ctx.base);
     const session = await jfetch(`${ctx.base}/api/admin/sesiones`, {
       method: 'POST', cookie, body: { name: 'Base real', date: '2026-12-10' },
@@ -244,11 +244,11 @@ test('carga el catálogo real del CEDIS', async () => {
     const token = person.data.joinUrl.split('/p/')[1];
     await jfetch(`${ctx.base}/api/p/${token}/entrar`, { method: 'POST', body: { name: 'Bodega' } });
     const catalog = await jfetch(`${ctx.base}/api/p/${token}/catalogo`);
-    assert.equal(catalog.data.articulos.length, 2714);
+    assert.equal(catalog.data.articulos.length, 3084);
     const item = catalog.data.articulos.find((article) => article.code === '7501728028114');
     assert.equal(item.description, 'DURAZNOS EN MITADES DON AGUSTIN 480 GR');
     assert.equal(item.systemQty, undefined);
-    assert.equal(JSON.stringify(item).includes('10350'), false);
+    assert.equal(JSON.stringify(item).includes('systemQty'), false);
     const box = catalog.data.articulos.find((article) => article.code === '75002343');
     assert.ok(box.equivalences.some((eq) => eq.qty === 12));
   } finally {

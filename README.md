@@ -122,6 +122,16 @@ Pasos:
 
 Salud del servicio: `GET /api/health`.
 
+## Catálogo semilla y su versión
+
+`seed/articulos.json` es el catálogo inicial. Trae un campo `version` y, al arrancar, la app calcula su huella (sha256) y la compara con la guardada en la base (`app_meta`, clave `seed_hash`):
+
+- Base sin artículos: carga la semilla.
+- Semilla distinta de la cargada **y** sin ninguna captura de conteo **y** sin catálogo subido por el administrador: reemplaza el catálogo por la semilla nueva.
+- Si ya hay capturas, o el administrador subió su propio catálogo (`catalog_source = manual`): conserva el catálogo actual y lo deja escrito en el log (`[catálogo] Semilla nueva … NO aplicada`).
+
+Así se puede actualizar el catálogo subiendo un `seed/articulos.json` nuevo a GitHub sin tocar la contraseña ni los conteos. La semilla del 2026-12-10 sale de MyBusinessCedis (`dbo.prods` y `dbo.clavesadd`), sin costos ni precios.
+
 ## Instalar en el teléfono
 
 La cámara solo funciona con HTTPS (Render ya lo da).

@@ -3,6 +3,7 @@ import QRCode from 'qrcode';
 import { httpError } from './http-error.js';
 import { readCatalog, writeCatalog, toPublicArticle } from './catalog-store.js';
 import { parseCatalogBuffer } from './catalog-io.js';
+import { markCatalogManual } from './seed-sync.js';
 import { consolidate, uncountedArticles, progressOf } from './consolidate.js';
 import { buildWorkbook } from './xlsx-export.js';
 import { parseZones, round3 } from '../public/js/text.js';
@@ -682,6 +683,7 @@ export function createService(db, catalogRef, { sessionSecret }) {
       }
       const before = catalog().articles.length;
       await writeCatalog(db, parsed);
+      await markCatalogManual(db);
       await reloadCatalog();
       await audit(db, {
         sessionId: null,

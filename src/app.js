@@ -6,8 +6,8 @@ import compression from 'compression';
 import multer from 'multer';
 import { openDatabase, migrate } from './db.js';
 import { createService, passwordsMatch, hashPassword, verifyPasswordHash } from './service.js';
-import { readCatalog, writeCatalog } from './catalog-store.js';
-import { parseCatalogBuffer } from './catalog-io.js';
+import { readCatalog } from './catalog-store.js';
+import { syncSeedCatalog } from './seed-sync.js';
 import { httpError } from './http-error.js';
 
 const COOKIE = 'admin_session';
@@ -116,14 +116,7 @@ export async function createApp(options = {}) {
 
   const db = await openDatabase({ databaseUrl, sqlitePath });
   await migrate(db);
-  const existing = await db.get('SELECT COUNT(*) AS n FROM articles');
-  if (Number(existing?.n || 0) === 0) {
-    if (!fs.existsSync(catalogPath)) {
-      throw new Error(`No encontré el catálogo inicial en ${catalogPath}`);
-    }
-    const parsed = await parseCatalogBuffer(path.basename(catalogPath), fs.readFileSync(catalogPath));
-    await writeCatalog(db, parsed);
-  }
+  await syncSeedCatalog(db, catalogPath, options.logger || console);
   const catalogRef = { current: await readCatalog(db) };
   const service = createService(db, catalogRef, { sessionSecret });
 
