@@ -1,0 +1,23 @@
+{
+  "name": "inventario-super-mass",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Inventario físico para varias personas. CEDIS Los Reyes, Super Mass.",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node src/server.js",
+    "test": "node --test test/*.test.js"
+  },
+  "dependencies": {
+    "better-sqlite3": "^13.2.0",
+    "compression": "^1.8.2",
+    "exceljs": "^4.4.0",
+    "express": "^4.22.3",
+    "multer": "^2.5.0",
+    "pg": "^8.23.1",
+    "qrcode": "^1.5.4"
+  }
+}

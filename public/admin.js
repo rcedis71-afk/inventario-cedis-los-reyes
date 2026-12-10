@@ -1,0 +1,560 @@
+import { esc } from '/js/text.js';
+
+const state = {
+  me: false,
+  view: 'login',
+  sessions: [],
+  sessionId: null,
+  tab: 'resumen',
+  resumen: null,
+  participants: [],
+  consolidado: [],
+  repetidos: [],
+  sinContar: { total: 0, rows: [] },
+  capturas: [],
+  historial: [],
+  catalogo: null,
+  q: '',
+  linea: '',
+  error: '',
+  modal: null,
+  refocus: '',
+};
+
+const $ = (sel) => document.querySelector(sel);
+const app = $('#app');
+
+function toast(message) {
+  const el = $('#toast');
+  el.textContent = message;
+  el.hidden = false;
+  clearTimeout(toast._t);
+  toast._t = setTimeout(() => { el.hidden = true; }, 2200);
+}
+
+function fmt(n) {
+  const x = Number(n);
+  if (!Number.isFinite(x)) return '—';
+  return x.toLocaleString('es-MX', { maximumFractionDigits: 3 });
+}
+
+function fechaLarga(ymd) {
+  if (!ymd) return '';
+  const [y, m, d] = ymd.split('-').map(Number);
+  if (!y || !m || !d) return ymd;
+  return new Date(y, m - 1, d).toLocaleDateString('es-MX', { day: 'numeric', month: 'long', year: 'numeric' });
+}
+
+function hora(iso) {
+  if (!iso) return '';
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '';
+  return date.toLocaleString('es-MX', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' });
+}
+
+async function api(path, options = {}) {
+  const headers = { ...(options.headers || {}) };
+  let body = options.body;
+  if (body && !(body instanceof FormData)) {
+    headers['Content-Type'] = 'application/json';
+    body = JSON.stringify(body);
+  }
+  const res = await fetch(path, { method: options.method || 'GET', headers, body, credentials: 'same-origin' });
+  const data = await res.json().catch(() => ({}));
+  if (res.status === 401) {
+    state.me = false;
+    state.view = 'login';
+    paint();
+  }
+  if (!res.ok) throw new Error(data.error || 'No se pudo completar');
+  return data;
+}
+
+function header(extra = '') {
+  return `<header class="top">
+    <div class="logo-chip"><img src="/brand/logo-supermass.png" alt="Super Mass"></div>
+    <div class="titles"><strong>Inventario Super Mass</strong><span class="sub">CEDIS Los Reyes</span></div>
+    ${extra}
+  </header>`;
+}
+
+function loginView() {
+  return `<section class="login">${header()}
+    <main>
+      <img class="brand-logo" src="/brand/logo-supermass.png" alt="Super Mass">
+      <h1>Inventario Super Mass</h1>
+      <p class="lead">CEDIS Los Reyes · solo administrador</p>
+      ${state.error ? `<div class="error">${esc(state.error)}</div>` : ''}
+      <form data-action="login">
+        <label>Contraseña
+          <input name="password" type="password" autocomplete="current-password" required minlength="8">
+        </label>
+        <button class="btn primary block" type="submit">Entrar</button>
+      </form>
+      <div class="empty"><img src="/brand/massito.png" alt="Massito, mascota de Super Mass"></div>
+    </main>
+    <footer class="foot">SUPER MAR MASS · CEDIS LOS REYES · ALMACÉN E INVENTARIOS</footer>
+  </section>`;
+}
+
+function homeView() {
+  const cards = state.sessions.length ? state.sessions.map((session) => {
+    const pct = session.articlesTotal ? Math.round(session.articlesCounted / session.articlesTotal * 1000) / 10 : 0;
+    return `<button class="card" data-action="open" data-id="${esc(session.id)}" type="button" style="width:100%;text-align:left">
+      <h2>${esc(session.name)}</h2>
+      <div class="pill">${esc(fechaLarga(session.date))}</div>
+      <div class="meta">${session.status === 'closed' ? 'Cerrado' : 'Abierto'} · ${session.participants} participantes · ${fmt(session.activeLines)} capturas</div>
+      <div class="progress" style="margin-top:8px"><div style="width:${pct}%"></div></div>
+      <div class="meta">${fmt(session.articlesCounted)} de ${fmt(session.articlesTotal)} artículos (${pct}%)</div>
+    </button>`;
+  }).join('') : `<div class="empty"><img src="/brand/massito.png" alt="Massito"><p class="lead">Todavía no hay inventarios.</p></div>`;
+  const today = new Date();
+  const iso = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
+  return `${header('<button class="text-btn" data-action="logout" type="button">Salir</button>')}
+    <main>
+      <h1>Inventarios</h1>
+      ${state.error ? `<div class="error">${esc(state.error)}</div>` : ''}
+      <form class="card" data-action="create-session">
+        <h2>Nuevo inventario</h2>
+        <label>Nombre<input name="name" required maxlength="120" placeholder="Ej. Conteo de diciembre"></label>
+        <label>Fecha<input name="date" type="date" required value="${iso}"></label>
+        <button class="btn primary block" type="submit">Crear inventario</button>
+      </form>
+      ${cards}
+    </main>`;
+}
+
+function tabs() {
+  const items = [
+    ['resumen', 'Resumen'],
+    ['participantes', 'Participantes'],
+    ['consolidado', 'Consolidado'],
+    ['repetidos', 'Repetidos'],
+    ['sincountar', 'Sin contar'],
+    ['capturas', 'Capturas'],
+    ['historial', 'Historial'],
+    ['catalogo', 'Catálogo'],
+  ];
+  return `<div class="tabs">${items.map(([id, label]) =>
+    `<button type="button" data-action="tab" data-tab="${id}" class="${state.tab === id ? 'active' : ''}">${label}</button>`).join('')}</div>`;
+}
+
+function sessionHead() {
+  const session = state.resumen?.session;
+  const closed = session?.status === 'closed';
+  return `${header(`<button class="text-btn" data-action="home" type="button">Inicio</button>`)}
+    <main>
+      <h1>${esc(session?.name || 'Inventario')}</h1>
+      <div class="pill">${esc(fechaLarga(session?.date || ''))}</div>
+      <div class="live">${closed ? 'Cerrado' : 'En vivo'} · ${hora(state.resumen?.updatedAt) || ''}</div>
+      ${closed ? '<p class="muted">Puedes corregir capturas. El cambio queda en el historial.</p>' : ''}
+      <div class="actions">
+        ${closed
+          ? '<button class="btn ghost" data-action="reopen" type="button">Reabrir</button>'
+          : '<button class="btn danger" data-action="close-session" type="button">Cerrar inventario</button>'}
+        <a class="btn yellow" href="/api/admin/sesiones/${esc(state.sessionId)}/export.xlsx">Exportar Excel</a>
+        <button class="btn ghost" data-action="refresh" type="button">Actualizar</button>
+      </div>
+      ${state.error ? `<div class="error">${esc(state.error)}</div>` : ''}
+      ${tabs()}`;
+}
+
+function resumenTab() {
+  const p = state.resumen?.progress || {};
+  const people = state.resumen?.participants || [];
+  const recent = state.resumen?.recent || [];
+  return `<div class="kpis">
+      <div class="kpi"><b>${fmt(p.articlesCounted)}</b><span>de ${fmt(p.articlesTotal)} artículos</span></div>
+      <div class="kpi"><b>${fmt(p.percent)}%</b><span>avance del catálogo</span></div>
+      <div class="kpi"><b>${fmt(p.activeLines)}</b><span>capturas activas</span></div>
+      <div class="kpi"><b>${fmt(p.conflicts)}</b><span>repetidos por revisar</span></div>
+    </div>
+    <div class="progress"><div style="width:${p.percent || 0}%"></div></div>
+    <h2 style="margin-top:16px">Quién cuenta</h2>
+    ${people.length ? people.map((person) => `<div class="item">
+      <div class="grow"><div class="desc">${esc(person.name || 'Sin entrar')}</div>
+      <div class="meta">${person.status === 'revoked' ? 'Enlace anulado' : person.status === 'invited' ? 'Todavía no entra' : 'Activo'} · ${fmt(person.activeLines)} capturas · visto ${hora(person.lastSeenAt) || '—'}</div></div>
+      <div class="badge">${fmt(person.qty)}</div></div>`).join('') : '<p class="muted">Crea enlaces en Participantes.</p>'}
+    <h2>Últimas capturas</h2>
+    ${recent.length ? recent.map((line) => `<div class="item"><div class="grow"><div class="desc">${esc(line.description)}</div>
+      <div class="meta">${esc(line.participantName)} · ${esc(line.zone)} · ${hora(line.capturedAt)}</div></div>
+      <div class="badge">${fmt(line.qty)}</div></div>`).join('') : `<div class="empty"><img src="/brand/massito.png" alt="Massito"><p>Aún no hay conteos.</p></div>`}`;
+}
+
+function participantesTab() {
+  const cards = state.participants.map((person) => `<article class="card">
+    <h2>${esc(person.name || 'Enlace sin usar')}</h2>
+    <div class="meta">${person.status === 'revoked' ? 'Enlace anulado' : person.status === 'invited' ? 'Sin entrar' : 'Activo'}
+      · ${fmt(person.activeLines || 0)} capturas · ${fmt(person.qty || 0)} en total</div>
+    ${(person.zones || []).map((zone) => `<span class="tag">${esc(zone)}</span>`).join('') || '<div class="meta">Sin zona asignada</div>'}
+    ${person.status === 'revoked' ? '' : `<img class="qr" alt="Código QR para unirse" src="${person.qrDataUrl || ''}">
+      <input class="field linkbox" readonly value="${esc(person.joinUrl || '')}">
+      <button class="btn yellow block" type="button" data-action="copy" data-url="${esc(person.joinUrl || '')}">Copiar enlace</button>`}
+    <div class="row">
+      ${person.status === 'revoked'
+        ? `<button class="btn ghost" type="button" data-action="restore-person" data-id="${esc(person.id)}">Reactivar enlace</button>`
+        : `<button class="btn danger" type="button" data-action="revoke-person" data-id="${esc(person.id)}">Anular enlace</button>`}
+    </div>
+    <form data-action="zones" data-id="${esc(person.id)}" style="margin-top:8px">
+      <label>Zonas asignadas<input name="zones" value="${esc((person.zones || []).join(', '))}" placeholder="Pasillo 1, Rack B, Bodega"></label>
+      <button class="btn ghost block" type="submit">Guardar zonas</button>
+    </form>
+  </article>`).join('');
+  return `<form class="card" data-action="create-person">
+      <h2>Nuevo participante</h2>
+      <p class="muted">La persona escribe su nombre al abrir el enlace. Asígnale pasillo, rack o bodega si ya lo sabes.</p>
+      <label>Nombre (opcional)<input name="name" maxlength="80" placeholder="Ej. Luis"></label>
+      <label>Zonas<input name="zones" placeholder="Pasillo 2, Rack A"></label>
+      <button class="btn primary block" type="submit">Crear enlace</button>
+    </form>
+    ${cards || `<div class="empty"><img src="/brand/massito.png" alt="Massito"><p>Crea el primer enlace.</p></div>`}`;
+}
+
+function consolidadoTab() {
+  const rows = state.consolidado || [];
+  return `<input id="q" class="field" placeholder="Buscar en el consolidado" value="${esc(state.q)}">
+    <p class="muted">${rows.length} artículos con conteo</p>
+    ${rows.length ? rows.map((row) => `<div class="item">
+      <div class="grow"><div class="desc">${esc(row.description)}</div>
+        <div class="meta">${esc(row.code)} · ${esc(row.unit || 'PZ')} · ${esc(row.zones.join(', '))} · ${esc(row.participants.map((p) => p.name).join(', '))}</div>
+        ${row.systemQty == null ? '' : `<div class="meta">En sistema: ${fmt(row.systemQty)} · Diferencia: ${fmt(row.difference)}</div>`}
+        ${row.conflict ? `<div class="badge bad">Repetido en ${esc(row.conflictZones.join(', '))}</div>` : ''}
+      </div>
+      <div class="badge ${row.conflict ? 'bad' : ''}">${fmt(row.qty)}</div>
+    </div>`).join('') : `<div class="empty"><img src="/brand/massito.png" alt="Massito"><p>Todavía no hay conteo.</p></div>`}`;
+}
+
+function repetidosTab() {
+  if (!state.repetidos.length) {
+    return `<div class="empty"><img src="/brand/massito.png" alt="Massito"><p class="lead">No hay repetidos.</p><p class="muted">Aparecen cuando dos personas cuentan el mismo producto en la misma zona.</p></div>`;
+  }
+  return state.repetidos.map((item) => `<article class="card">
+    <h2>${esc(item.description)}</h2>
+    <div class="pill">${esc(item.zone)}</div>
+    <div class="meta">${esc(item.code)}</div>
+    ${item.participants.map((person) => `<div class="item">
+      <div class="grow"><div class="desc">${esc(person.name)}</div><div class="meta">${person.lines.length === 1 ? '1 captura' : `${person.lines.length} capturas`}</div></div>
+      <div class="badge bad">${fmt(person.qty)}</div>
+      ${person.lines.map((line) => `<button class="btn danger small" type="button" data-action="ask-void" data-id="${esc(line.id)}">Anular ${fmt(line.qty)}</button>`).join('')}
+    </div>`).join('')}
+  </article>`).join('');
+}
+
+function sinContarTab() {
+  const lineas = state.catalogo?.lineas || [];
+  return `<input id="q" class="field" placeholder="Buscar pendiente" value="${esc(state.q)}">
+    <label>Línea<select id="linea"><option value="">Todas</option>${lineas.map((line) => `<option ${state.linea === line ? 'selected' : ''}>${esc(line)}</option>`).join('')}</select></label>
+    <p class="muted">${fmt(state.sinContar.total)} sin contar${state.sinContar.rows.length < state.sinContar.total ? ` · mostrando ${state.sinContar.rows.length}` : ''}</p>
+    ${state.sinContar.rows.map((article) => `<div class="item"><div class="grow"><div class="desc">${esc(article.description)}</div>
+      <div class="meta">${esc(article.code)} · ${esc(article.line)} · ${esc(article.unit || '')}</div></div>
+      <div class="badge">0</div></div>`).join('')}`;
+}
+
+function capturasTab() {
+  return `<input id="q" class="field" placeholder="Buscar captura" value="${esc(state.q)}">
+    ${state.capturas.length ? state.capturas.slice().reverse().map((line) => `<div class="item" style="${line.status === 'void' ? 'opacity:.65' : ''}">
+      <div class="grow"><div class="desc">${esc(line.description)}</div>
+        <div class="meta">${esc(line.participantName)} · ${esc(line.zone)} · ${esc(line.inputMode)} · ${hora(line.capturedAt)}
+          ${line.status === 'void' ? ` · ANULADA ${esc(line.voidReason)}` : ''}</div></div>
+      <div class="badge ${line.status === 'void' ? 'bad' : ''}">${fmt(line.qty)}</div>
+      ${line.status === 'void'
+        ? `<button class="btn ghost small" type="button" data-action="ask-restore" data-id="${esc(line.id)}">Reactivar</button>`
+        : `<button class="btn ghost small" type="button" data-action="ask-edit" data-id="${esc(line.id)}" data-qty="${line.qty}" data-zone="${esc(line.zone)}">Editar</button>
+           <button class="btn danger small" type="button" data-action="ask-void" data-id="${esc(line.id)}">Anular</button>`}
+    </div>`).join('') : `<div class="empty"><img src="/brand/massito.png" alt="Massito"><p>No hay capturas.</p></div>`}`;
+}
+
+function historialTab() {
+  if (!state.historial.length) return `<div class="empty"><img src="/brand/massito.png" alt="Massito"><p>El historial está vacío.</p></div>`;
+  return state.historial.map((event) => `<div class="item"><div class="grow"><div class="desc">${esc(event.action)}</div>
+    <div class="meta">${esc(event.actorName || '')} · ${hora(event.createdAt)}${event.detail?.reason ? ` · ${esc(event.detail.reason)}` : ''}</div></div></div>`).join('');
+}
+
+function catalogoTab() {
+  const cat = state.catalogo || {};
+  return `<div class="card">
+    <h2>Catálogo</h2>
+    <p class="lead">${fmt(cat.articulos)} artículos · ${fmt(cat.equivalencias)} presentaciones de caja</p>
+    <p class="muted">Sube Excel, CSV o JSON. El archivo reemplaza el catálogo. Las columnas de costo o precio se ignoran y no se muestran.</p>
+    <form data-action="upload">
+      <label>Archivo<input name="file" type="file" accept=".xlsx,.csv,.json,application/json" required></label>
+      <button class="btn primary block" type="submit">Cargar catálogo</button>
+    </form>
+  </div>`;
+}
+
+function modal() {
+  if (!state.modal) return '';
+  const modal = state.modal;
+  if (modal.type === 'edit') {
+    return `<div class="modal"><form class="sheet" data-action="save-edit">
+      <h2>Corregir captura</h2>
+      <label>Cantidad<input name="qty" inputmode="decimal" value="${esc(modal.qty)}" required></label>
+      <label>Zona<input name="zone" value="${esc(modal.zone)}" required></label>
+      <label>Motivo<input name="reason" required minlength="3" placeholder="Ej. se contó de más"></label>
+      <button class="btn primary block" type="submit">Guardar cambio</button>
+      <button class="btn ghost block" type="button" data-action="modal-close">Cancelar</button>
+    </form></div>`;
+  }
+  return `<div class="modal"><form class="sheet" data-action="save-reason">
+    <h2>${esc(modal.title)}</h2>
+    <label>Motivo<input name="reason" required minlength="3" placeholder="Escribe por qué"></label>
+    <button class="btn primary block" type="submit">Confirmar</button>
+    <button class="btn ghost block" type="button" data-action="modal-close">Cancelar</button>
+  </form></div>`;
+}
+
+function paint() {
+  const y = document.scrollingElement.scrollTop;
+  let html = '';
+  if (!state.me) html = loginView();
+  else if (state.view === 'home') html = homeView();
+  else {
+    const body = {
+      resumen: resumenTab,
+      participantes: participantesTab,
+      consolidado: consolidadoTab,
+      repetidos: repetidosTab,
+      sincountar: sinContarTab,
+      capturas: capturasTab,
+      historial: historialTab,
+      catalogo: catalogoTab,
+    }[state.tab] || resumenTab;
+    html = `${sessionHead()}${body()}</main>${modal()}`;
+  }
+  app.innerHTML = html;
+  document.scrollingElement.scrollTop = y;
+  if (state.refocus) {
+    const el = $(state.refocus);
+    if (el) {
+      el.focus();
+      const end = el.value?.length || 0;
+      el.setSelectionRange?.(end, end);
+    }
+    state.refocus = '';
+  }
+}
+
+async function loadSessions() {
+  const data = await api('/api/admin/sesiones');
+  state.sessions = data.sesiones;
+}
+
+async function loadResumen() {
+  state.resumen = await api(`/api/admin/sesiones/${state.sessionId}/resumen`);
+}
+
+async function loadTab() {
+  const id = state.sessionId;
+  if (state.tab === 'participantes') {
+    state.participants = (await api(`/api/admin/sesiones/${id}/participantes`)).participantes;
+  } else if (state.tab === 'consolidado') {
+    state.consolidado = (await api(`/api/admin/sesiones/${id}/consolidado?q=${encodeURIComponent(state.q)}`)).rows;
+  } else if (state.tab === 'repetidos') {
+    state.repetidos = (await api(`/api/admin/sesiones/${id}/repetidos`)).repetidos;
+  } else if (state.tab === 'sincountar') {
+    if (!state.catalogo) state.catalogo = await api('/api/admin/catalogo');
+    state.sinContar = await api(`/api/admin/sesiones/${id}/sin-contar?q=${encodeURIComponent(state.q)}&linea=${encodeURIComponent(state.linea)}`);
+  } else if (state.tab === 'capturas') {
+    state.capturas = (await api(`/api/admin/sesiones/${id}/capturas?q=${encodeURIComponent(state.q)}`)).capturas;
+  } else if (state.tab === 'historial') {
+    state.historial = (await api(`/api/admin/sesiones/${id}/historial`)).historial;
+  } else if (state.tab === 'catalogo') {
+    state.catalogo = await api('/api/admin/catalogo');
+  }
+}
+
+async function refresh(full = true) {
+  state.error = '';
+  try {
+    if (state.view === 'home') await loadSessions();
+    if (state.view === 'session') {
+      await loadResumen();
+      if (full) await loadTab();
+    }
+  } catch (error) {
+    state.error = error.message;
+  }
+  paint();
+}
+
+app.addEventListener('submit', async (event) => {
+  const form = event.target.closest('form');
+  if (!form) return;
+  event.preventDefault();
+  const action = form.dataset.action;
+  const data = Object.fromEntries(new FormData(form).entries());
+  try {
+    state.error = '';
+    if (action === 'login') {
+      await api('/api/admin/login', { method: 'POST', body: { password: data.password } });
+      state.me = true;
+      state.view = 'home';
+      await refresh();
+      return;
+    }
+    if (action === 'create-session') {
+      const session = await api('/api/admin/sesiones', { method: 'POST', body: data });
+      state.sessionId = session.id;
+      state.view = 'session';
+      state.tab = 'participantes';
+      await refresh();
+      return;
+    }
+    if (action === 'create-person') {
+      await api(`/api/admin/sesiones/${state.sessionId}/participantes`, { method: 'POST', body: data });
+      toast('Enlace creado');
+      await refresh();
+      return;
+    }
+    if (action === 'zones') {
+      await api(`/api/admin/participantes/${form.dataset.id}`, { method: 'PATCH', body: { zones: data.zones } });
+      toast('Zonas guardadas');
+      await refresh();
+      return;
+    }
+    if (action === 'upload') {
+      const file = new FormData(form);
+      await api('/api/admin/catalogo', { method: 'POST', body: file });
+      toast('Catálogo actualizado');
+      state.catalogo = null;
+      await refresh();
+      return;
+    }
+    if (action === 'save-edit') {
+      await api(`/api/admin/capturas/${state.modal.id}`, { method: 'PATCH', body: data });
+      state.modal = null;
+      toast('Captura corregida');
+      await refresh();
+      return;
+    }
+    if (action === 'save-reason') {
+      const modal = state.modal;
+      await api(`/api/admin/capturas/${modal.id}/${modal.op}`, { method: 'POST', body: { reason: data.reason } });
+      state.modal = null;
+      toast('Listo');
+      await refresh();
+    }
+  } catch (error) {
+    state.error = error.message;
+    if (action === 'login') state.me = false;
+    paint();
+  }
+});
+
+app.addEventListener('click', async (event) => {
+  const button = event.target.closest('[data-action]');
+  if (!button || button.closest('form') && button.type === 'submit') return;
+  const action = button.dataset.action;
+  try {
+    if (action === 'logout') {
+      await api('/api/admin/logout', { method: 'POST', body: {} });
+      state.me = false;
+      state.view = 'login';
+      paint();
+      return;
+    }
+    if (action === 'open') {
+      state.sessionId = button.dataset.id;
+      state.view = 'session';
+      state.tab = 'resumen';
+      state.q = '';
+      await refresh();
+      return;
+    }
+    if (action === 'home') {
+      state.view = 'home';
+      state.sessionId = null;
+      await refresh();
+      return;
+    }
+    if (action === 'tab') {
+      state.tab = button.dataset.tab;
+      state.q = '';
+      state.linea = '';
+      await refresh();
+      return;
+    }
+    if (action === 'refresh') return refresh();
+    if (action === 'close-session') {
+      if (!confirm('¿Cerrar el inventario? Los participantes ya no podrán capturar.')) return;
+      await api(`/api/admin/sesiones/${state.sessionId}/cerrar`, { method: 'POST', body: {} });
+      await refresh();
+      return;
+    }
+    if (action === 'reopen') {
+      await api(`/api/admin/sesiones/${state.sessionId}/reabrir`, { method: 'POST', body: {} });
+      await refresh();
+      return;
+    }
+    if (action === 'copy') {
+      try { await navigator.clipboard.writeText(button.dataset.url); toast('Enlace copiado'); }
+      catch { toast('Selecciona el enlace y cópialo'); }
+      return;
+    }
+    if (action === 'revoke-person') {
+      if (!confirm('¿Anular este enlace? Esa persona ya no podrá contar.')) return;
+      await api(`/api/admin/participantes/${button.dataset.id}/anular`, { method: 'POST', body: {} });
+      await refresh();
+      return;
+    }
+    if (action === 'restore-person') {
+      await api(`/api/admin/participantes/${button.dataset.id}/reactivar`, { method: 'POST', body: {} });
+      await refresh();
+      return;
+    }
+    if (action === 'ask-edit') {
+      state.modal = { type: 'edit', id: button.dataset.id, qty: button.dataset.qty, zone: button.dataset.zone };
+      paint();
+      return;
+    }
+    if (action === 'ask-void') {
+      state.modal = { type: 'reason', id: button.dataset.id, op: 'anular', title: 'Anular captura' };
+      paint();
+      return;
+    }
+    if (action === 'ask-restore') {
+      state.modal = { type: 'reason', id: button.dataset.id, op: 'reactivar', title: 'Reactivar captura' };
+      paint();
+      return;
+    }
+    if (action === 'modal-close') {
+      state.modal = null;
+      paint();
+    }
+  } catch (error) {
+    state.error = error.message;
+    paint();
+  }
+});
+
+app.addEventListener('input', (event) => {
+  if (event.target.id !== 'q' && event.target.id !== 'linea') return;
+  if (event.target.id === 'q') state.q = event.target.value;
+  if (event.target.id === 'linea') state.linea = event.target.value;
+  state.refocus = event.target.id === 'q' ? '#q' : '#linea';
+  clearTimeout(app._search);
+  app._search = setTimeout(() => refresh(), 250);
+});
+
+async function boot() {
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
+  try {
+    await api('/api/admin/yo');
+    state.me = true;
+    state.view = 'home';
+    await refresh();
+  } catch {
+    state.me = false;
+    paint();
+  }
+}
+
+setInterval(() => {
+  if (!state.me || state.view !== 'session' || state.modal || state.tab !== 'resumen') return;
+  const active = document.activeElement;
+  if (active && ['INPUT', 'TEXTAREA', 'SELECT'].includes(active.tagName)) return;
+  refresh(false).catch(() => {});
+}, 5000);
+
+boot();

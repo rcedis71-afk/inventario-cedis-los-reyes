@@ -1,3 +1,150 @@
-# New repo
+# Inventario Super Mass – CEDIS Los Reyes
 
-This repo was created by a Cursor cloud agent.
+Aplicación web instalable (PWA) para el conteo físico del CEDIS Los Reyes. Varias personas cuentan al mismo tiempo, cada una con su enlace, y todo se junta en **un solo inventario**.
+
+Pensada para teléfono y tableta (Android y iPhone/iPad): letra grande, botones amplios y escáner de código de barras con la cámara. Si se va la señal, el conteo se guarda en el teléfono y se envía solo al volver la red.
+
+Los participantes no ven costos, precios ni la existencia del sistema. Eso solo lo ve el administrador.
+
+## Qué puede hacer el administrador
+
+1. Entrar con la contraseña.
+2. Crear un inventario (nombre y fecha).
+3. Crear un enlace por persona. Puede asignar zonas (pasillo, rack, bodega). La persona escribe su nombre al abrir el enlace.
+4. Compartir el enlace o el código QR. Puede anular un enlace si ya no debe usarse.
+5. Ver el avance en vivo: capturas por persona, total por artículo, artículos sin contar y **repetidos** (el mismo producto en la misma zona contado por dos personas).
+6. Corregir o anular una captura. El motivo queda en el historial.
+7. Cerrar el inventario. Después de cerrarlo ya no se puede capturar; se puede reabrir.
+8. Exportar Excel con cuatro hojas: Consolidado, Detalle, Repetidos y Sin contar.
+9. Sustituir el catálogo subiendo Excel, CSV o JSON. Las columnas de costo o precio se ignoran.
+
+## Qué hace quien cuenta
+
+1. Abre el enlace que le dio el administrador (o escanea el QR).
+2. Escribe su nombre.
+3. Elige o escribe la zona.
+4. Busca por descripción o por código. Puede escribir el código o usar la cámara.
+5. Captura piezas o cajas. Si el catálogo trae “piezas por caja”, la app convierte las cajas a piezas.
+6. Ve si su conteo ya está en el inventario o sigue en el teléfono.
+
+La primera vez necesita señal para entrar y bajar el catálogo. Después puede contar sin señal.
+
+## Requisitos
+
+- Node.js 20 o superior (el proyecto se probó con Node 22).
+- Para producción: Postgres. En la computadora, si no hay `DATABASE_URL`, usa SQLite.
+
+## Variables de entorno
+
+| Variable | Obligatoria | Para qué sirve |
+|---|---|---|
+| `ADMIN_PASSWORD` | Sí | Contraseña del único administrador. Mínimo 8 caracteres. |
+| `SESSION_SECRET` | Recomendada | Secreto de la sesión. Si falta, al reiniciar hay que entrar otra vez. |
+| `DATABASE_URL` | En Render | Conexión a Postgres. Si no está, se usa SQLite. |
+| `SQLITE_PATH` | No | Archivo SQLite. Por defecto `data/inventario.sqlite`. |
+| `CATALOG_PATH` | No | JSON inicial si la base está vacía. Por defecto `seed/articulos.json`. |
+| `PORT` | No | Puerto HTTP. Render lo asigna. En local, 3000. |
+| `DATABASE_SSL` | No | `require` o `disable`. Si se omite, SSL se usa solo cuando el host de Postgres tiene dominio (conexión externa). |
+| `NODE_ENV` | No | `production` en Render. |
+
+Hay un ejemplo en `.env.example`. No subas el archivo `.env` al repositorio.
+
+## Correr en esta computadora
+
+```bash
+npm ci
+export ADMIN_PASSWORD='una-clave-larga'
+export SESSION_SECRET='otro-secreto-largo'
+npm start
+```
+
+Abre `http://localhost:3000`. La primera vez carga el catálogo de `seed/articulos.json` (el de la app v1, sin costos).
+
+Pruebas:
+
+```bash
+npm test
+```
+
+## Docker
+
+La imagen escucha en `0.0.0.0` y usa el puerto de la variable `PORT`.
+
+```bash
+export ADMIN_PASSWORD='una-clave-larga'
+export SESSION_SECRET='otro-secreto-largo'
+docker compose up --build
+```
+
+Los conteos de SQLite quedan en el volumen `inventario-datos`. El catálogo inicial vive dentro de la imagen (`seed/`), así que el volumen no lo tapa.
+
+Con Postgres propio:
+
+```bash
+docker build -t inventario-cedis .
+docker run --rm -p 3000:3000 \
+  -e PORT=3000 \
+  -e ADMIN_PASSWORD \
+  -e SESSION_SECRET \
+  -e DATABASE_URL \
+  inventario-cedis
+```
+
+## Publicar en Render
+
+El archivo `render.yaml` crea:
+
+- un servicio web Node en el plan **free**
+- una base Postgres en el plan **free**, en la región Oregon
+- `DATABASE_URL` tomado de esa base
+- `SESSION_SECRET` generado por Render
+- `ADMIN_PASSWORD` vacío a propósito: lo escribes en el panel al crear el Blueprint y no queda en el repositorio
+
+Límites del plan gratuito que importan el día del inventario:
+
+- El servicio web se apaga después de 15 minutos sin visitas. La siguiente apertura tarda cerca de un minuto. Conviene un plan de pago pequeño ese día para que no se duerma mientras cuentan.
+- La base Postgres gratuita caduca a los 30 días. Exporta el Excel antes de esa fecha o pasa a un plan de pago.
+- El disco del servicio es temporal. Los conteos viven en Postgres, no en el disco.
+
+Pasos:
+
+1. Sube este repositorio a GitHub, GitLab o Bitbucket (Render lee el Blueprint desde ahí).
+2. Entra a Render y abre un Blueprint nuevo con la URL del repo: `https://dashboard.render.com/blueprint/new?repo=URL_HTTPS_DEL_REPO`
+3. Cuando lo pida, escribe `ADMIN_PASSWORD` (una clave larga). No la compartas con quienes cuentan.
+4. Aplica el Blueprint y espera a que el servicio y la base queden en verde.
+5. Abre la URL `https://….onrender.com`, entra con esa contraseña y crea el inventario.
+
+Salud del servicio: `GET /api/health`.
+
+## Instalar en el teléfono
+
+La cámara solo funciona con HTTPS (Render ya lo da).
+
+- Android (Chrome): menú ⋮ → Instalar aplicación, o Agregar a pantalla principal.
+- iPhone o iPad (Safari): Compartir → Agregar a inicio.
+
+Cada participante instala desde **su** enlace, para que al abrirla entre directo a contar.
+
+## Catálogo
+
+Formato JSON de la versión anterior (`articulos` + `equivalencias`) o una hoja con encabezados como:
+
+`codigo`, `descripcion`, `linea`, `unidad`, `existencia`
+
+y, si hay cajas, `codigo caja` y `piezas por caja`. Una segunda hoja puede llamarse como equivalencias, con `articulo`, `codigo`, `piezas` y `empaque`.
+
+Si el archivo trae artículos, reemplaza todo el catálogo. Si solo trae equivalencias, solo cambia las presentaciones de caja. No se guardan columnas llamadas costo, precio o importe.
+
+## Cómo está armado
+
+- Node.js y Express sirven la PWA y la API.
+- Postgres si existe `DATABASE_URL`; si no, SQLite (`better-sqlite3`).
+- Los enlaces de participante son aleatorios (192 bits). No se adivinan.
+- La contraseña del administrador se compara sin filtrar el tiempo de respuesta. Tras varios intentos fallidos, el acceso espera.
+- Cada captura lleva un identificador del teléfono. Si se envía dos veces (por la cola sin señal), cuenta una sola vez.
+- Montserrat va incluida para usarla sin internet. Licencia SIL OFL en `public/fonts/OFL.txt`.
+- El escáner es html5-qrcode (Apache 2.0, ver `public/lib/LICENSE-html5-qrcode.txt`).
+
+## Marca
+
+Logo de la canasta Super Mass y mascota Massito. Rojo `#D0181C`, amarillo `#FCE400` / `#FFE500`, texto `#181818`.

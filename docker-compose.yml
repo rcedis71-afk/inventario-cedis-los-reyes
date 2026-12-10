@@ -1,0 +1,17 @@
+services:
+  inventario:
+    build: .
+    ports:
+      - "3000:3000"
+    environment:
+      PORT: "3000"
+      NODE_ENV: production
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?Define ADMIN_PASSWORD}
+      SESSION_SECRET: ${SESSION_SECRET:?Define SESSION_SECRET}
+      SQLITE_PATH: /app/data/inventario.sqlite
+    volumes:
+      - inventario-datos:/app/data
+    restart: unless-stopped
+
+volumes:
+  inventario-datos:

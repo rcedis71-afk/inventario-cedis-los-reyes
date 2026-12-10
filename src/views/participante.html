@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="es-MX">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Inventario Super Mass – CEDIS Los Reyes</title>
+<meta name="theme-color" content="#D0181C">
+<meta name="robots" content="noindex">
+<link rel="manifest" id="manifest" href="/manifest.webmanifest?start=__START__">
+<link rel="icon" href="/icons/icon-192.png">
+<link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Inventario">
+<link rel="stylesheet" href="/styles.css">
+</head>
+<body class="with-nav">
+<section id="screenJoin" class="join" hidden>
+  <main>
+    <img class="brand-logo" src="/brand/logo-supermass.png" alt="Super Mass">
+    <h1>Inventario Super Mass</h1>
+    <p class="lead">CEDIS Los Reyes</p>
+    <div id="joinPill" class="pill">Cargando…</div>
+    <p id="joinLead" class="lead">Escribe tu nombre para empezar a contar.</p>
+    <label>Tu nombre
+      <input id="inName" autocomplete="name" maxlength="80" placeholder="Ej. Ana">
+    </label>
+    <button id="btnJoin" class="btn primary block" type="button">Entrar a contar</button>
+    <div class="join-row">
+      <p class="muted">Tu enlace es personal. No lo compartas.</p>
+      <img src="/brand/massito.png" alt="Massito, mascota de Super Mass">
+    </div>
+  </main>
+  <footer class="foot">SUPER MAR MASS · CEDIS LOS REYES · ALMACÉN E INVENTARIOS</footer>
+</section>
+
+<section id="screenBlocked" class="join" hidden>
+  <main>
+    <img class="brand-logo" src="/brand/logo-supermass.png" alt="Super Mass">
+    <h1>Inventario Super Mass</h1>
+    <p id="blockedMsg" class="lead"></p>
+    <div class="empty"><img src="/brand/massito.png" alt="Massito, mascota de Super Mass"></div>
+  </main>
+  <footer class="foot">SUPER MAR MASS · CEDIS LOS REYES · ALMACÉN E INVENTARIOS</footer>
+</section>
+
+<section id="screenApp" hidden>
+  <header class="top">
+    <div class="logo-chip"><img src="/brand/logo-supermass.png" alt="Super Mass"></div>
+    <div class="titles">
+      <strong id="hdrTitle">Inventario Super Mass</strong>
+      <span id="hdrSub" class="sub">CEDIS Los Reyes</span>
+    </div>
+  </header>
+  <main>
+    <div id="syncPill" class="sync wait">Conectando…</div>
+    <label>Zona (pasillo, rack o bodega)
+      <input id="inZone" class="field" maxlength="80" placeholder="Ej. Pasillo 3, Rack A" autocomplete="off">
+    </label>
+    <div id="zoneChips" class="chips"></div>
+
+    <section id="tabBuscar">
+      <div class="row">
+        <input id="q" class="field" type="search" inputmode="search" autocomplete="off" placeholder="Buscar producto o código">
+        <button id="btnScan" class="btn primary" type="button">Escanear</button>
+      </div>
+      <label>Línea
+        <select id="fLinea"><option value="">Todas</option></select>
+      </label>
+      <div id="resCount" class="muted"></div>
+      <div id="results"></div>
+    </section>
+
+    <section id="tabMios" hidden>
+      <h2>Mis conteos</h2>
+      <div id="myList"></div>
+      <button id="btnDone" class="btn yellow block" type="button">Ya terminé esta zona</button>
+    </section>
+  </main>
+  <nav class="bottom">
+    <button type="button" id="navBuscar" class="active">Buscar</button>
+    <button type="button" id="navMios">Mis conteos</button>
+  </nav>
+</section>
+
+<div id="dlgCount" class="modal" hidden>
+  <div class="sheet">
+    <div id="cntDesc" class="desc"></div>
+    <div id="cntMeta" class="meta"></div>
+    <div id="cntEquiv" class="equiv"></div>
+    <div class="modes">
+      <button type="button" id="modePiezas" class="btn primary">Piezas</button>
+      <button type="button" id="modeCajas" class="btn ghost">Cajas</button>
+    </div>
+    <div class="qty" style="margin-top:10px">
+      <button type="button" class="qbtn" id="qtyMinus">−</button>
+      <input id="cntQty" inputmode="decimal" value="1">
+      <button type="button" class="qbtn" id="qtyPlus">+</button>
+    </div>
+    <div id="cntPreview" class="preview"></div>
+    <button id="btnSave" class="btn primary block" type="button">Guardar conteo</button>
+    <button id="btnCountClose" class="btn ghost block" type="button">Cancelar</button>
+  </div>
+</div>
+
+<div id="dlgScan" class="modal dark" hidden>
+  <div class="scan-wrap">
+    <div id="reader"></div>
+    <div id="scanMsg" class="scan-msg">Apunta al código de barras</div>
+    <label class="check" style="color:#fff;justify-content:center">
+      <input id="scanRapido" type="checkbox"> Modo rápido: suma 1
+    </label>
+    <div class="row">
+      <button id="btnTorch" class="btn yellow" type="button" hidden>Luz</button>
+      <button id="btnScanClose" class="btn danger" type="button">Cerrar</button>
+    </div>
+  </div>
+</div>
+
+<div id="dlgUnknown" class="modal" hidden>
+  <div class="sheet">
+    <h2>Código no encontrado</h2>
+    <p>El código <b id="unkCode"></b> no está en el catálogo.</p>
+    <label>Descripción
+      <input id="unkDesc" maxlength="180" placeholder="¿Qué producto es?">
+    </label>
+    <label>Cantidad en piezas
+      <input id="unkQty" inputmode="decimal" value="1">
+    </label>
+    <button id="btnUnkSave" class="btn primary block" type="button">Guardar como nuevo</button>
+    <button id="btnUnkClose" class="btn ghost block" type="button">Cancelar</button>
+  </div>
+</div>
+
+<div id="dlgSuccess" class="modal" hidden>
+  <div class="sheet center">
+    <img src="/brand/massito.png" alt="Massito, mascota de Super Mass">
+    <h2 id="okTitle">¡Listo!</h2>
+    <p id="okText" class="lead">Tu conteo ya está en el inventario.</p>
+    <button id="btnOk" class="btn primary block" type="button">Seguir contando</button>
+  </div>
+</div>
+
+<div id="toast" class="toast" hidden></div>
+<script src="/lib/html5-qrcode.min.js" defer></script>
+<script src="/participante.js" type="module"></script>
+</body>
+</html>

@@ -1,0 +1,32 @@
+# Inventario Super Mass – CEDIS Los Reyes
+# Web gratis + Postgres gratis. El servicio gratuito se duerme a los 15 minutos
+# y la base gratuita caduca a los 30 días. Para el día del conteo conviene un plan de pago.
+
+databases:
+  - name: inventario-cedis-db
+    databaseName: inventario
+    plan: free
+    region: oregon
+
+services:
+  - type: web
+    name: inventario-cedis
+    runtime: node
+    plan: free
+    region: oregon
+    buildCommand: npm ci
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: NODE_VERSION
+        value: "22"
+      - key: DATABASE_URL
+        fromDatabase:
+          name: inventario-cedis-db
+          property: connectionString
+      - key: ADMIN_PASSWORD
+        sync: false
+      - key: SESSION_SECRET
+        generateValue: true
