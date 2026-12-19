@@ -344,6 +344,10 @@ export async function createApp(options = {}) {
     res.json({ capturas: await service.capturas(req.params.id, { q: String(req.query.q || '') }) });
   }));
 
+  app.get('/api/admin/sesiones/:id/no-sistema', requireAdmin, wrap(async (req, res) => {
+    res.json(await service.noSistema(req.params.id));
+  }));
+
   app.get('/api/admin/sesiones/:id/historial', requireAdmin, wrap(async (req, res) => {
     res.json({ historial: await service.auditoria(req.params.id) });
   }));
@@ -394,6 +398,13 @@ export async function createApp(options = {}) {
 
   app.get('/api/admin/sesiones/:id/export.xlsx', requireAdmin, wrap(async (req, res) => {
     const file = await service.exportSession(req.params.id);
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', `attachment; filename="${file.filename}"`);
+    res.send(file.buffer);
+  }));
+
+  app.get('/api/admin/sesiones/:id/altas.xlsx', requireAdmin, wrap(async (req, res) => {
+    const file = await service.exportAltas(req.params.id);
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     res.setHeader('Content-Disposition', `attachment; filename="${file.filename}"`);
     res.send(file.buffer);

@@ -10,6 +10,7 @@ const state = {
   participants: [],
   consolidado: [],
   repetidos: [],
+  noSistema: null,
   sinContar: { total: 0, rows: [] },
   capturas: [],
   historial: [],
@@ -78,6 +79,7 @@ function header(extra = '') {
   return `<header class="top">
     <div class="logo-chip"><img src="/brand/logo-supermass.png" alt="Super Mass"></div>
     <div class="titles"><strong>Inventario Super Mass</strong><span class="sub">CEDIS Los Reyes</span></div>
+    <span class="install-slot" data-install-slot></span>
     ${extra}
   </header>`;
 }
@@ -200,6 +202,7 @@ function tabs() {
     ['consolidado', 'Consolidado'],
     ['repetidos', 'Repetidos'],
     ['sincountar', 'Sin contar'],
+    ['nosistema', 'Para dar de alta'],
     ['capturas', 'Capturas'],
     ['historial', 'Historial'],
     ['catalogo', 'Catálogo'],
@@ -238,6 +241,7 @@ function resumenTab() {
       <div class="kpi"><b>${fmt(p.percent)}%</b><span>avance del catálogo</span></div>
       <div class="kpi"><b>${fmt(p.activeLines)}</b><span>capturas activas</span></div>
       <div class="kpi"><b>${fmt(p.conflicts)}</b><span>repetidos por revisar</span></div>
+      <button class="kpi kpi-btn" type="button" data-action="tab" data-tab="nosistema"><b>${fmt(p.unknownLines)}</b><span>capturas “Para dar de alta”</span></button>
     </div>
     <div class="progress"><div style="width:${p.percent || 0}%"></div></div>
     <h2 style="margin-top:16px">Quién cuenta</h2>
@@ -286,7 +290,8 @@ function consolidadoTab() {
     <p class="muted">${rows.length} artículos con conteo</p>
     ${rows.length ? rows.map((row) => `<div class="item">
       <div class="grow"><div class="desc">${esc(row.description)}</div>
-        <div class="meta">${esc(row.code)} · ${esc(row.unit || 'PZ')} · ${esc(row.zones.join(', '))} · ${esc(row.participants.map((p) => p.name).join(', '))}</div>
+        <div class="meta">${esc(row.noCode ? '(sin código)' : row.code)} · ${esc(row.unit || 'PZ')} · ${esc(row.zones.join(', '))} · ${esc(row.participants.map((p) => p.name).join(', '))}</div>
+        ${row.notes?.length ? `<div class="meta">Nota: ${esc(row.notes.join(' | '))}</div>` : ''}
         ${row.systemQty == null ? '' : `<div class="meta">En sistema: ${fmt(row.systemQty)} · Diferencia: ${fmt(row.difference)}</div>`}
         ${row.conflict ? `<div class="badge bad">Repetido en ${esc(row.conflictZones.join(', '))}</div>` : ''}
       </div>
@@ -324,7 +329,8 @@ function capturasTab() {
   return `<input id="q" class="field" placeholder="Buscar captura" value="${esc(state.q)}">
     ${state.capturas.length ? state.capturas.slice().reverse().map((line) => `<div class="item" style="${line.status === 'void' ? 'opacity:.65' : ''}">
       <div class="grow"><div class="desc">${esc(line.description)}</div>
-        <div class="meta">${esc(line.participantName)} · ${esc(line.zone)} · ${esc(line.inputMode)} · ${hora(line.capturedAt)}
+        <div class="meta">${esc(line.participantName)} · ${esc(line.zone)} · ${esc(line.inputMode)}${line.inputMode === 'cajas' ? ` (${fmt(line.qtyBoxes)} × ${fmt(line.piecesPerBox)})` : ''} · ${hora(line.capturedAt)}
+          ${line.unknown ? ' · <span class="badge nosys">Para dar de alta</span>' : ''}${line.note ? ` · Nota: ${esc(line.note)}` : ''}
           ${line.status === 'void' ? ` · ANULADA ${esc(line.voidReason)}` : ''}</div></div>
       <div class="badge ${line.status === 'void' ? 'bad' : ''}">${fmt(line.qty)}</div>
       ${line.status === 'void'
@@ -332,6 +338,40 @@ function capturasTab() {
         : `<button class="btn ghost small" type="button" data-action="ask-edit" data-id="${esc(line.id)}" data-qty="${line.qty}" data-zone="${esc(line.zone)}">Editar</button>
            <button class="btn danger small" type="button" data-action="ask-void" data-id="${esc(line.id)}">Anular</button>`}
     </div>`).join('') : `<div class="empty"><img src="/brand/massito.png" alt="Massito"><p>No hay capturas.</p></div>`}`;
+}
+
+function noSistemaTab() {
+  const data = state.noSistema || { resumen: [], capturas: [], total: 0, articulos: 0, piezas: 0 };
+  const code = (row) => (row.noCode || String(row.articleCode || '').startsWith('SC-') ? '(sin código)' : (row.displayCode ?? row.code));
+  const resumen = data.resumen.length ? data.resumen.map((row) => `<div class="item">
+      <div class="grow"><div class="desc">${esc(row.description)} <span class="badge nosys">Para dar de alta</span></div>
+        <div class="meta">Código de barras: ${esc(code(row))} · Departamento: <b>${esc((row.departments || []).join(' | ') || 'SIN CLASIFICAR')}</b> · Costo unitario: <b>${esc(money(row.costs?.[0]))}</b>${row.costs?.length > 1 ? ` (otros: ${esc(row.costs.slice(1).map(money).join(', '))})` : ''}</div>
+        <div class="meta">Zonas: ${esc(row.zones.join(', '))} · ${esc(row.participants.map((p) => p.name).join(', '))} · ${row.captures} captura${row.captures === 1 ? '' : 's'}${row.boxes ? ` · ${fmt(row.boxes)} cajas` : ''}</div>
+        ${row.descriptions?.length > 1 ? `<div class="meta">También descrito como: ${esc(row.descriptions.filter((d) => d !== row.description).join(' | '))}</div>` : ''}
+        ${row.notes?.length ? `<div class="meta">Notas: ${esc(row.notes.join(' | '))}</div>` : ''}
+        ${row.conflict ? '<div class="badge bad">Repetido en la misma zona</div>' : ''}
+      </div>
+      <div class="badge">${fmt(row.qty)}</div>
+    </div>`).join('') : `<div class="empty"><img src="/brand/massito.png" alt="Massito"><p>Nadie ha registrado artículos fuera del sistema.</p></div>`;
+  const detalle = data.capturas.map((line) => `<div class="item" style="${line.status === 'void' ? 'opacity:.65' : ''}">
+      <div class="grow"><div class="desc">${esc(line.description)}</div>
+        <div class="meta">Código de barras: ${esc(code(line))} · Depto.: ${esc(line.department || 'SIN CLASIFICAR')} · Costo: ${esc(money(line.unitCost))} · ${esc(line.participantName)} · ${esc(line.zone)} · ${line.inputMode === 'cajas' ? `${fmt(line.qtyBoxes)} cajas × ${fmt(line.piecesPerBox)}` : esc(line.inputMode)} · ${hora(line.capturedAt)}
+          ${line.note ? ` · Nota: ${esc(line.note)}` : ''}${line.status === 'void' ? ` · ANULADA ${esc(line.voidReason)}` : ''}</div></div>
+      <div class="badge ${line.status === 'void' ? 'bad' : ''}">${fmt(line.qty)}</div>
+      ${line.status === 'void'
+        ? `<button class="btn ghost small" type="button" data-action="ask-restore" data-id="${esc(line.id)}">Reactivar</button>`
+        : `<button class="btn danger small" type="button" data-action="ask-void" data-id="${esc(line.id)}">Anular</button>`}
+    </div>`).join('');
+  return `<div class="kpis">
+      <div class="kpi"><b>${fmt(data.articulos)}</b><span>artículos para dar de alta</span></div>
+      <div class="kpi"><b>${fmt(data.total)}</b><span>capturas activas</span></div>
+      <div class="kpi"><b>${fmt(data.piezas)}</b><span>piezas en total</span></div>
+    </div>
+    <p><a class="btn yellow block" href="/api/admin/sesiones/${esc(state.sessionId)}/altas.xlsx">Descargar altas (Excel)</a></p>
+    <p class="muted">Productos que los participantes registraron porque no aparecen en el sistema. Están aparte del consolidado del catálogo: mándalos a dar de alta en MyBusiness. También salen en el Excel del inventario, hojas “Para dar de alta” y “Detalle altas”.</p>
+    <h2>Resumen por artículo</h2>
+    ${resumen}
+    ${data.capturas.length ? `<h2>Capturas</h2>${detalle}` : ''}`;
 }
 
 function historialTab() {
@@ -407,6 +447,7 @@ function paint() {
       consolidado: consolidadoTab,
       repetidos: repetidosTab,
       sincountar: sinContarTab,
+      nosistema: noSistemaTab,
       capturas: capturasTab,
       historial: historialTab,
       catalogo: catalogoTab,
@@ -446,6 +487,8 @@ async function loadTab() {
   } else if (state.tab === 'sincountar') {
     if (!state.catalogo) state.catalogo = await api('/api/admin/catalogo');
     state.sinContar = await api(`/api/admin/sesiones/${id}/sin-contar?q=${encodeURIComponent(state.q)}&linea=${encodeURIComponent(state.linea)}`);
+  } else if (state.tab === 'nosistema') {
+    state.noSistema = await api(`/api/admin/sesiones/${id}/no-sistema`);
   } else if (state.tab === 'capturas') {
     state.capturas = (await api(`/api/admin/sesiones/${id}/capturas?q=${encodeURIComponent(state.q)}`)).capturas;
   } else if (state.tab === 'historial') {
@@ -715,3 +758,4 @@ setInterval(() => {
 }, 5000);
 
 boot();
+const money = (value) => (value == null || value === '' ? '—' : `$${Number(value).toFixed(2)}`);

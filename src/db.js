@@ -245,6 +245,9 @@ export async function migrate(db) {
   for (const statement of statements) await db.exec(statement);
   await ensureColumn(db, 'inventory_sessions', 'count_epoch', 'INTEGER NOT NULL DEFAULT 0');
   await ensureColumn(db, 'inventory_sessions', 'reset_at', 'TEXT');
+  await ensureColumn(db, 'count_lines', 'note', "TEXT NOT NULL DEFAULT ''");
+  await ensureColumn(db, 'count_lines', 'department', "TEXT NOT NULL DEFAULT ''");
+  await ensureColumn(db, 'count_lines', 'unit_cost', db.driver === 'postgres' ? 'DOUBLE PRECISION' : 'REAL');
 }
 
 // Agrega una columna si no existe (SQLite y Postgres).

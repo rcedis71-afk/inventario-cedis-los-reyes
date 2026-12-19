@@ -17,6 +17,7 @@
 </head>
 <body class="with-nav">
 <section id="screenJoin" class="join" hidden>
+  <div class="install-bar"><span class="install-slot" data-install-slot></span></div>
   <main>
     <img class="brand-logo" src="/brand/logo-supermass.png" alt="Super Mass">
     <h1>Inventario Super Mass</h1>
@@ -36,6 +37,7 @@
 </section>
 
 <section id="screenBlocked" class="join" hidden>
+  <div class="install-bar"><span class="install-slot" data-install-slot></span></div>
   <main>
     <img class="brand-logo" src="/brand/logo-supermass.png" alt="Super Mass">
     <h1>Inventario Super Mass</h1>
@@ -52,6 +54,7 @@
       <strong id="hdrTitle">Inventario Super Mass</strong>
       <span id="hdrSub" class="sub">CEDIS Los Reyes</span>
     </div>
+    <span class="install-slot" data-install-slot></span>
   </header>
   <main>
     <div id="syncPill" class="sync wait">Conectando…</div>
@@ -68,6 +71,9 @@
       <label>Línea
         <select id="fLinea"><option value="">Todas</option></select>
       </label>
+      <div class="row notfound-row">
+        <button id="btnNotFound" class="btn yellow block" type="button">+ No está en el sistema</button>
+      </div>
       <div id="resCount" class="muted"></div>
       <div id="results"></div>
     </section>
@@ -120,15 +126,38 @@
 
 <div id="dlgUnknown" class="modal" hidden>
   <div class="sheet">
-    <h2>Código no encontrado</h2>
-    <p>El código <b id="unkCode"></b> no está en el catálogo.</p>
-    <label>Descripción
-      <input id="unkDesc" maxlength="180" placeholder="¿Qué producto es?">
+    <h2>Registrar artículo no encontrado</h2>
+    <p id="unkLead" class="muted">Para productos que no aparecen en el sistema. Queda aparte, en “Para dar de alta”, para mandarlo a dar de alta.</p>
+    <label>Código de barras (opcional)
+      <input id="unkCodeInput" maxlength="40" autocomplete="off" placeholder="Si no tiene código, déjalo vacío">
     </label>
-    <label>Cantidad en piezas
+    <label>Descripción (obligatoria)
+      <input id="unkDesc" maxlength="180" placeholder="Nombre del producto y presentación">
+    </label>
+    <label>Departamento
+      <select id="unkDept"><option value="SIN CLASIFICAR">SIN CLASIFICAR</option></select>
+    </label>
+    <p id="unkDeptHint" class="muted"></p>
+    <label>Costo unitario ($) (opcional)
+      <input id="unkCost" type="number" inputmode="decimal" min="0" step="0.01" placeholder="Ej. 12.50">
+    </label>
+    <div class="modes">
+      <button type="button" id="unkModePiezas" class="btn primary">Piezas</button>
+      <button type="button" id="unkModeCajas" class="btn ghost">Cajas</button>
+    </div>
+    <label><span id="unkQtyLabel">Cantidad en piezas</span>
       <input id="unkQty" inputmode="decimal" value="1">
     </label>
-    <button id="btnUnkSave" class="btn primary block" type="button">Guardar como nuevo</button>
+    <label id="unkPerBoxWrap" hidden>Piezas por caja
+      <input id="unkPerBox" inputmode="decimal" placeholder="Ej. 12">
+    </label>
+    <div id="unkPreview" class="preview"></div>
+    <p class="muted">Zona: <b id="unkZone">—</b></p>
+    <label>Nota / observación (opcional)
+      <input id="unkNote" maxlength="240" placeholder="Ej. caja sin etiqueta">
+    </label>
+    <div id="unkError" class="error" hidden></div>
+    <button id="btnUnkSave" class="btn primary block" type="button">Guardar</button>
     <button id="btnUnkClose" class="btn ghost block" type="button">Cancelar</button>
   </div>
 </div>
@@ -137,6 +166,7 @@
 
 <div id="toast" class="toast" hidden></div>
 <script src="/lib/html5-qrcode.min.js" defer></script>
+<script src="/js/install.js" type="module"></script>
 <script src="/participante.js" type="module"></script>
 </body>
 </html>

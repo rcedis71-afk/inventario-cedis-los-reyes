@@ -1,10 +1,11 @@
-const CACHE = 'supermass-inv-v4';
+const CACHE = 'supermass-inv-v5';
 const PRECACHE = [
   '/',
   '/participante.html',
   '/styles.css',
   '/admin.js',
   '/participante.js',
+  '/js/install.js',
   '/js/text.js',
   '/js/catalog-search.js',
   '/js/offline-queue.js',

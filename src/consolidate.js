@@ -27,9 +27,19 @@ export function consolidate(lines, articles) {
         zoneKeys: new Set(),
         participants: new Map(),
         captures: 0,
+        boxes: 0,
+        notes: [],
+        descriptions: [],
+        departments: [],
+        costs: [],
       };
       groups.set(line.articleCode, group);
     }
+    if (line.qtyBoxes) group.boxes = round3(group.boxes + Number(line.qtyBoxes));
+    if (line.note && !group.notes.includes(line.note)) group.notes.push(line.note);
+    if (line.description && !group.descriptions.includes(line.description)) group.descriptions.push(line.description);
+    if (line.department && !group.departments.includes(line.department)) group.departments.push(line.department);
+    if (line.unitCost != null && !group.costs.includes(line.unitCost)) group.costs.push(line.unitCost);
     group.qty = round3(group.qty + Number(line.qty || 0));
     group.captures += 1;
     const zoneKey = normZone(line.zone);
@@ -97,6 +107,13 @@ export function consolidate(lines, articles) {
     zones: group.zones,
     participants: [...group.participants.values()],
     captures: group.captures,
+    boxes: group.boxes,
+    notes: group.notes,
+    descriptions: group.descriptions,
+    departments: group.departments,
+    costs: group.costs,
+    noCode: String(group.code).startsWith('SC-'),
+    displayCode: String(group.code).startsWith('SC-') ? '' : group.code,
     conflict: conflictCodes.has(group.code),
     conflictZones: conflictCodes.get(group.code) || [],
   })).sort((a, b) => a.description.localeCompare(b.description, 'es'));

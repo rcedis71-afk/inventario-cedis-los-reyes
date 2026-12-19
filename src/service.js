@@ -4,8 +4,9 @@ import { httpError } from './http-error.js';
 import { readCatalog, writeCatalog, toPublicArticle } from './catalog-store.js';
 import { parseCatalogBuffer } from './catalog-io.js';
 import { markCatalogManual } from './seed-sync.js';
+import { SIN_CLASIFICAR, buildDepartmentIndex, suggestDepartment } from '../public/js/department.js';
 import { consolidate, uncountedArticles, progressOf } from './consolidate.js';
-import { buildWorkbook } from './xlsx-export.js';
+import { buildAltasWorkbook, buildWorkbook } from './xlsx-export.js';
 import { parseZones, round3 } from '../public/js/text.js';
 
 const SESSION_MS = 12 * 60 * 60 * 1000;
@@ -115,6 +116,9 @@ function mapLine(row) {
     piecesPerBox: row.pieces_per_box == null ? null : Number(row.pieces_per_box),
     inputMode: row.input_mode,
     unknown: Number(row.unknown_item) === 1,
+    note: row.note || '',
+    department: row.department || '',
+    unitCost: row.unit_cost == null ? null : Number(row.unit_cost),
     status: row.status,
     capturedAt: row.captured_at,
     createdAt: row.created_at,
@@ -128,7 +132,7 @@ function mapLine(row) {
 const LINE_SELECT = `
 SELECT l.id, l.client_id, l.session_id, l.participant_id, p.name AS participant_name,
        l.article_code, l.description, l.line_name, l.unit, l.zone, l.qty, l.qty_boxes,
-       l.pieces_per_box, l.input_mode, l.unknown_item, l.status, l.captured_at,
+       l.pieces_per_box, l.input_mode, l.unknown_item, l.note, l.department, l.unit_cost, l.status, l.captured_at,
        l.created_at, l.updated_at, l.voided_at, l.voided_by, l.void_reason
 FROM count_lines l
 JOIN participants p ON p.id = l.participant_id
@@ -141,6 +145,20 @@ function capturedAfterReset(input, resetAt) {
   const date = new Date(raw || '');
   if (Number.isNaN(date.getTime())) return false;
   return date.toISOString() >= String(resetAt);
+}
+
+export const NO_CODE_PREFIX = 'SC-';
+
+// Clave para artículos "no en sistema" sin código: SC- + huella de la descripción normalizada.
+export function noCodeKey(description) {
+  const normText = String(description || '')
+    .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+    .toUpperCase().replace(/[^A-Z0-9]+/g, ' ').trim();
+  return NO_CODE_PREFIX + crypto.createHash('sha1').update(normText).digest('hex').slice(0, 12).toUpperCase();
+}
+
+export function displayCode(code) {
+  return String(code || '').startsWith(NO_CODE_PREFIX) ? '' : String(code || '');
 }
 
 function captureTime(input) {
@@ -164,6 +182,15 @@ export function createService(db, catalogRef, { sessionSecret }) {
 
   function catalog() {
     return catalogRef.current;
+  }
+
+  let deptCache = { source: null, index: null };
+  function departmentIndex() {
+    const current = catalog();
+    if (deptCache.source !== current) {
+      deptCache = { source: current, index: buildDepartmentIndex(current.articles) };
+    }
+    return deptCache.index;
   }
 
   async function reloadCatalog() {
@@ -231,7 +258,18 @@ export function createService(db, catalogRef, { sessionSecret }) {
     const clientId = String(input.clientId || input.client_id || '').trim();
     if (!/^[A-Za-z0-9_-]{8,80}$/.test(clientId)) throw httpError(400, 'Identificador de captura no válido.');
     let articleCode = String(input.articleCode || input.article_code || '').trim();
+    const manual = Boolean(input.manual) || Boolean(input.noEnCatalogo) || Boolean(input.no_en_catalogo);
+    const manualDescription = String(input.description || '').trim().slice(0, 180);
+    if (manual && !articleCode) {
+      // Sin código de barras: clave estable a partir de la descripción, para que
+      // dos personas que registran el mismo producto queden juntas.
+      if (manualDescription.length < 2) throw httpError(400, 'Escribe la descripción del producto.');
+      articleCode = noCodeKey(manualDescription);
+    }
     if (!/^[A-Za-z0-9._-]{1,40}$/.test(articleCode)) throw httpError(400, 'Código de artículo no válido.');
+    if (manual && manualDescription.length < 2 && !catalog().index.byCode.get(articleCode)) {
+      throw httpError(400, 'Escribe la descripción del producto.');
+    }
     const zone = String(input.zone || '').trim().replace(/\s+/g, ' ').slice(0, 80);
     if (!zone) throw httpError(400, 'Indica la zona (pasillo, rack o bodega).');
     let article = catalog().index.byCode.get(articleCode);
@@ -244,7 +282,23 @@ export function createService(db, catalogRef, { sessionSecret }) {
     }
     const description = article
       ? article.description
-      : (String(input.description || '').trim().slice(0, 180) || 'ARTÍCULO NO EN CATÁLOGO');
+      : (manualDescription || 'ARTÍCULO NO EN CATÁLOGO');
+    const note = String(input.note ?? input.nota ?? '').trim().replace(/\s+/g, ' ').slice(0, 240);
+    // Departamento y costo unitario solo aplican a artículos que no están en el sistema.
+    let department = '';
+    let unitCost = null;
+    if (!article) {
+      department = String(input.department ?? input.departamento ?? '').trim().replace(/\s+/g, ' ').slice(0, 60);
+      if (!department) {
+        department = suggestDepartment(description, departmentIndex()).line || SIN_CLASIFICAR;
+      }
+      const rawCost = input.unitCost ?? input.costoUnitario ?? input.costo_unitario;
+      if (rawCost !== undefined && rawCost !== null && String(rawCost).trim() !== '') {
+        const cost = Number(String(rawCost).replace(/[$,\s]/g, ''));
+        if (!Number.isFinite(cost) || cost < 0 || cost > 1e7) throw httpError(400, 'Revisa el costo unitario.');
+        unitCost = Math.round(cost * 100) / 100;
+      }
+    }
     const lineName = article?.line || '';
     const unit = article?.unit || '';
     const mode = String(input.inputMode || input.input_mode || '').toLowerCase();
@@ -284,6 +338,9 @@ export function createService(db, catalogRef, { sessionSecret }) {
       piecesPerBox,
       inputMode,
       unknown: !article,
+      note,
+      department,
+      unitCost,
       capturedAt: captureTime(input.capturedAt || input.captured_at),
     };
   }
@@ -546,6 +603,9 @@ export function createService(db, catalogRef, { sessionSecret }) {
           zone: line.zone,
           capturedAt: line.capturedAt,
           unknown: line.unknown,
+          note: line.note,
+          department: line.department,
+          unitCost: line.unitCost,
         }));
       return { session, progress, participants, recent, updatedAt: nowIso() };
     },
@@ -553,7 +613,9 @@ export function createService(db, catalogRef, { sessionSecret }) {
     async consolidado(sessionId, { q = '', line = '', onlyConflicts = false } = {}) {
       await mustSession(sessionId);
       const lines = await loadLines(sessionId);
-      const { rows, conflicts } = consolidate(lines, catalog().articles);
+      const result = consolidate(lines, catalog().articles);
+      const rows = result.rows.filter((row) => !row.unknown);
+      const conflicts = result.conflicts.filter((conflict) => !result.rows.some((row) => row.code === conflict.code && row.unknown));
       const words = q.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().split(/\s+/).filter(Boolean);
       let list = rows;
       if (line) list = list.filter((row) => row.line === line);
@@ -571,7 +633,8 @@ export function createService(db, catalogRef, { sessionSecret }) {
     async repetidos(sessionId) {
       await mustSession(sessionId);
       const lines = await loadLines(sessionId);
-      return consolidate(lines, catalog().articles).conflicts;
+      const { rows, conflicts } = consolidate(lines, catalog().articles);
+      return conflicts.filter((conflict) => !rows.some((row) => row.code === conflict.code && row.unknown));
     },
 
     async sinContar(sessionId, { q = '', line = '', limit = 200 } = {}) {
@@ -703,6 +766,51 @@ export function createService(db, catalogRef, { sessionSecret }) {
         });
       });
       return mapLine(await db.get(`${LINE_SELECT} WHERE l.id = ?`, [id]));
+    },
+
+    // Artículos registrados como "no en sistema": resumen agrupado y lista de capturas.
+    async noSistema(sessionId) {
+      await mustSession(sessionId);
+      const lines = await loadLines(sessionId);
+      const { rows } = consolidate(lines, catalog().articles);
+      const resumen = rows.filter((row) => row.unknown);
+      const capturas = lines
+        .filter((line) => line.unknown)
+        .slice()
+        .reverse()
+        .map((line) => ({
+          id: line.id,
+          participantName: line.participantName,
+          articleCode: line.articleCode,
+          displayCode: displayCode(line.articleCode),
+          description: line.description,
+          zone: line.zone,
+          qty: line.qty,
+          qtyBoxes: line.qtyBoxes,
+          piecesPerBox: line.piecesPerBox,
+          inputMode: line.inputMode,
+          note: line.note,
+          department: line.department,
+          unitCost: line.unitCost,
+          status: line.status,
+          voidReason: line.voidReason,
+          capturedAt: line.capturedAt,
+        }));
+      const activos = capturas.filter((line) => line.status === 'active');
+      return {
+        resumen,
+        capturas,
+        total: activos.length,
+        articulos: resumen.length,
+        piezas: round3(activos.reduce((sum, line) => sum + line.qty, 0)),
+      };
+    },
+
+    async exportAltas(sessionId) {
+      const session = mapSession(await mustSession(sessionId));
+      const lines = await loadLines(sessionId);
+      const { rows } = consolidate(lines, catalog().articles);
+      return buildAltasWorkbook({ session, rows, lines });
     },
 
     async exportSession(sessionId) {
@@ -843,6 +951,9 @@ export function createService(db, catalogRef, { sessionSecret }) {
           piecesPerBox: line.piecesPerBox,
           inputMode: line.inputMode,
           unknown: line.unknown,
+          note: line.note,
+          department: line.department,
+          unitCost: line.unitCost,
           status: line.status,
           capturedAt: line.capturedAt,
           voidReason: line.voidReason,
@@ -926,9 +1037,9 @@ export function createService(db, catalogRef, { sessionSecret }) {
             await tx.run(
               `INSERT INTO count_lines (
                  id, client_id, session_id, participant_id, article_code, description, line_name, unit,
-                 zone, qty, qty_boxes, pieces_per_box, input_mode, unknown_item, status,
+                 zone, qty, qty_boxes, pieces_per_box, input_mode, unknown_item, note, department, unit_cost, status,
                  captured_at, created_at, updated_at
-               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?)`,
+               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?)`,
               [
                 id,
                 prepared.clientId,
@@ -944,6 +1055,9 @@ export function createService(db, catalogRef, { sessionSecret }) {
                 prepared.piecesPerBox,
                 prepared.inputMode,
                 prepared.unknown ? 1 : 0,
+                prepared.note || '',
+                prepared.department || '',
+                prepared.unitCost ?? null,
                 prepared.capturedAt,
                 stamp,
                 stamp,
@@ -987,6 +1101,9 @@ export function createService(db, catalogRef, { sessionSecret }) {
           piecesPerBox: line.piecesPerBox,
           inputMode: line.inputMode,
           unknown: line.unknown,
+          note: line.note,
+          department: line.department,
+          unitCost: line.unitCost,
           status: line.status,
           capturedAt: line.capturedAt,
           voidReason: line.voidReason,

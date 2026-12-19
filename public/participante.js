@@ -1,3 +1,4 @@
+import { SIN_CLASIFICAR, buildDepartmentIndex, suggestDepartment } from '/js/department.js';
 import { esc } from '/js/text.js';
 import { indexCatalog, resolveCode, searchLocal } from '/js/catalog-search.js';
 import { createOfflineQueue, summarize } from '/js/offline-queue.js';
@@ -153,7 +154,7 @@ async function renderMine() {
       : item.sync === 'synced' ? 'En el inventario' : item.sync === 'error' ? (item.error || 'Error') : 'En el teléfono';
     return `<div class="item" style="${item.status === 'void' ? 'opacity:.6' : ''}">
       <div class="grow"><div class="desc">${esc(item.description)}</div>
-        <div class="meta">${esc(item.zone)} · ${esc(stateLabel)}${item.inputMode === 'cajas' ? ` · ${fmt(item.qtyBoxes)} cajas` : ''}</div></div>
+        <div class="meta">${esc(item.zone)} · ${esc(stateLabel)}${item.inputMode === 'cajas' ? ` · ${fmt(item.qtyBoxes)} cajas` : ''}${item.unknown ? ' · <span class="badge nosys">Para dar de alta</span>' : ''}</div></div>
       <div class="badge">${fmt(item.qty)}</div>
       ${item.status === 'void' ? '' : `<button class="btn danger small" type="button" data-void="${esc(item.clientId)}">Anular</button>`}
     </div>`;
@@ -175,7 +176,8 @@ function renderResults() {
   box.innerHTML = list.length ? list.map((article) => `<button class="item" type="button" data-code="${esc(article.code)}" style="width:100%;text-align:left">
       <div class="grow"><div class="desc">${esc(article.description)}</div>
         <div class="meta">${esc(article.code)} · ${esc(article.line)} · ${esc(article.unit || 'PZ')}</div></div>
-    </button>`).join('') : `<div class="empty"><img src="/brand/massito.png" alt="Massito"><p>No encontré ese producto.</p></div>`;
+    </button>`).join('') : `<div class="empty"><img src="/brand/massito.png" alt="Massito"><p>No encontré ese producto.</p>
+      <button class="btn primary block" type="button" data-notfound>+ Registrar artículo no encontrado</button></div>`;
 }
 
 function renderZones() {
@@ -348,29 +350,122 @@ async function saveCurrent() {
   flush();
 }
 
+let unkMode = 'piezas';
+
+function looksLikeCode(value) {
+  return /^[A-Za-z0-9._-]{4,40}$/.test(String(value || '').trim()) && /\d/.test(String(value || ''));
+}
+
+function paintUnknown() {
+  const boxes = unkMode === 'cajas';
+  $('#unkModePiezas').className = `btn ${boxes ? 'ghost' : 'primary'}`;
+  $('#unkModeCajas').className = `btn ${boxes ? 'primary' : 'ghost'}`;
+  $('#unkQtyLabel').textContent = boxes ? 'Cantidad de cajas' : 'Cantidad en piezas';
+  $('#unkPerBoxWrap').hidden = !boxes;
+  const qty = Number($('#unkQty').value) || 0;
+  const per = Number($('#unkPerBox').value) || 0;
+  $('#unkPreview').textContent = boxes && qty > 0 && per > 0
+    ? `${fmt(qty)} ${qty === 1 ? 'caja' : 'cajas'} × ${fmt(per)} = ${fmt(qty * per)} piezas`
+    : '';
+}
+
+function openNotFound({ code = '', description = '' } = {}) {
+  $('#unkCodeInput').value = code;
+  $('#unkDesc').value = description;
+  $('#unkQty').value = 1;
+  $('#unkPerBox').value = '';
+  $('#unkNote').value = '';
+  $('#unkCost').value = '';
+  $('#unkError').hidden = true;
+  unkDeptManual = false;
+  fillDepartments();
+  suggestDept();
+  unkMode = 'piezas';
+  $('#unkZone').textContent = $('#inZone').value.trim() || 'Sin zona (escríbela arriba)';
+  paintUnknown();
+  $('#dlgUnknown').hidden = false;
+  setTimeout(() => { (code ? $('#unkDesc') : $('#unkCodeInput')).focus(); }, 50);
+}
+
+function unknownError(message) {
+  const el = $('#unkError');
+  el.textContent = message;
+  el.hidden = false;
+}
+
+let unkDeptManual = false;
+let deptIndex = null;
+let deptIndexFor = null;
+
+function catalogArticles() {
+  return ui.index?.articles || (ui.catalog?.articulos || []);
+}
+
+function fillDepartments() {
+  const articles = catalogArticles();
+  if (deptIndexFor !== articles) {
+    deptIndex = buildDepartmentIndex(articles);
+    deptIndexFor = articles;
+  }
+  const select = $('#unkDept');
+  const lines = [...new Set([...(ui.catalog?.lineas || []), ...deptIndex.lines])].filter((line) => line && line !== 'SYS')
+    .sort((a, b) => a.localeCompare(b, 'es'));
+  select.innerHTML = [`<option value="${SIN_CLASIFICAR}">${SIN_CLASIFICAR}</option>`,
+    ...lines.map((line) => `<option value="${esc(line)}">${esc(line)}</option>`)].join('');
+}
+
+function suggestDept() {
+  if (unkDeptManual) return;
+  const result = suggestDepartment($('#unkDesc').value, deptIndex);
+  const select = $('#unkDept');
+  const wanted = result.line || SIN_CLASIFICAR;
+  if (![...select.options].some((option) => option.value === wanted)) {
+    select.insertAdjacentHTML('beforeend', `<option value="${esc(wanted)}">${esc(wanted)}</option>`);
+  }
+  select.value = wanted;
+  $('#unkDeptHint').textContent = result.line
+    ? 'Departamento sugerido por la app. Puedes cambiarlo si no es correcto.'
+    : 'Elige el departamento si lo conoces.';
+}
+
 async function saveUnknown() {
-  const code = $('#unkCode').textContent.trim();
-  const description = $('#unkDesc').value.trim() || 'ARTÍCULO NO EN CATÁLOGO';
+  const code = $('#unkCodeInput').value.trim().replace(/\s+/g, '');
+  const description = $('#unkDesc').value.trim();
   const qty = Number($('#unkQty').value);
+  const per = Number($('#unkPerBox').value);
   const zone = $('#inZone').value.trim();
-  if (!zone) { toast('Escribe la zona'); return; }
-  if (!(qty > 0)) { toast('Cantidad no válida'); return; }
+  const boxes = unkMode === 'cajas';
+  const costText = $('#unkCost').value.trim().replace(',', '.');
+  const cost = costText === '' ? null : Number(costText);
+  if (code && !/^[A-Za-z0-9._-]{1,40}$/.test(code)) { unknownError('El código solo puede tener letras, números, punto, guion o guion bajo.'); return; }
+  if (description.length < 2) { unknownError('Escribe la descripción del producto.'); $('#unkDesc').focus(); return; }
+  if (!zone) { unknownError('Escribe la zona (arriba) antes de guardar.'); return; }
+  if (!(qty > 0)) { unknownError('La cantidad debe ser mayor que cero.'); return; }
+  if (boxes && !(per > 0)) { unknownError('Escribe cuántas piezas trae la caja.'); $('#unkPerBox').focus(); return; }
+  if (cost !== null && (!Number.isFinite(cost) || cost < 0)) { unknownError('Revisa el costo unitario.'); $('#unkCost').focus(); return; }
   await ui.queue.enqueue({
     clientId: crypto.randomUUID(),
     articleCode: code,
     description,
     zone,
-    qty,
-    qtyBoxes: null,
-    piecesPerBox: null,
-    inputMode: 'piezas',
+    qty: boxes ? qty * per : qty,
+    qtyBoxes: boxes ? qty : null,
+    piecesPerBox: boxes ? per : null,
+    inputMode: boxes ? 'cajas' : 'piezas',
+    manual: true,
+    note: $('#unkNote').value.trim(),
+    department: $('#unkDept').value || SIN_CLASIFICAR,
+    unitCost: cost,
     unknown: true,
     status: 'active',
     capturedAt: new Date().toISOString(),
     epoch: ui.epoch,
   });
   $('#dlgUnknown').hidden = true;
-  savedFeedback('✓ Guardado');
+  $('#q').value = '';
+  renderResults();
+  savedFeedback('✓ Guardado (no está en el sistema)');
+  await renderMine();
   await renderSync();
   flush();
 }
@@ -384,10 +479,7 @@ function onCode(raw, fromScanner = false) {
   if (!hit) {
     beep(false);
     if (fromScanner) stopScan();
-    $('#unkCode').textContent = raw;
-    $('#unkDesc').value = '';
-    $('#unkQty').value = 1;
-    $('#dlgUnknown').hidden = false;
+    openNotFound({ code: String(raw || '').trim() });
     return;
   }
   beep(true);
@@ -527,6 +619,27 @@ function bind() {
     } catch { toast('La luz no está disponible'); }
   });
   $('#btnUnkSave').addEventListener('click', saveUnknown);
+  $('#btnNotFound').addEventListener('click', () => {
+    const value = $('#q').value.trim();
+    if (looksLikeCode(value)) openNotFound({ code: value });
+    else openNotFound({ description: value });
+  });
+  $('#results').addEventListener('click', (event) => {
+    const button = event.target.closest('[data-notfound]');
+    if (!button) return;
+    const value = $('#q').value.trim();
+    if (looksLikeCode(value)) openNotFound({ code: value });
+    else openNotFound({ description: value });
+  });
+  $('#unkModePiezas').addEventListener('click', () => { unkMode = 'piezas'; paintUnknown(); });
+  $('#unkModeCajas').addEventListener('click', () => { unkMode = 'cajas'; paintUnknown(); });
+  $('#unkQty').addEventListener('input', paintUnknown);
+  $('#unkDesc').addEventListener('input', suggestDept);
+  $('#unkDept').addEventListener('change', () => {
+    unkDeptManual = true;
+    $('#unkDeptHint').textContent = 'Departamento elegido por ti.';
+  });
+  $('#unkPerBox').addEventListener('input', paintUnknown);
   $('#btnUnkClose').addEventListener('click', () => { $('#dlgUnknown').hidden = true; });
   $('#btnDone').addEventListener('click', async () => {
     await flush();
