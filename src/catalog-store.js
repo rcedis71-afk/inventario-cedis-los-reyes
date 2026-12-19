@@ -61,6 +61,15 @@ export async function readCatalog(db) {
   };
 }
 
+// Postgres guarda system_qty como REAL (4 bytes): valores diminutos (p. ej. -3e-93,
+// ruido de punto flotante que equivale a 0) provocan "out of range". Se guardan como 0.
+export function pgReal(value) {
+  if (value == null || value === '') return null;
+  const n = Number(value);
+  if (!Number.isFinite(n)) return null;
+  return Math.abs(n) < 1e-37 ? 0 : n;
+}
+
 export async function writeCatalog(db, parsed) {
   const version = new Date().toISOString();
   await db.transaction(async (tx) => {
@@ -76,7 +85,7 @@ export async function writeCatalog(db, parsed) {
             article.description,
             article.line || '',
             article.unit || '',
-            article.systemQty == null ? null : article.systemQty,
+            pgReal(article.systemQty),
             article.location || '',
             article.brand || '',
             article.family || '',
@@ -90,7 +99,7 @@ export async function writeCatalog(db, parsed) {
         await tx.run(
           `INSERT INTO equivalences (id, article_code, barcode, qty, package_name, package_unit)
            VALUES (?, ?, ?, ?, ?, ?)`,
-          [crypto.randomUUID(), item.articleCode, item.barcode, item.qty, item.packageName || '', item.packageUnit || ''],
+          [crypto.randomUUID(), item.articleCode, item.barcode, pgReal(item.qty) ?? 0, item.packageName || '', item.packageUnit || ''],
         );
       }
     } else if (parsed.equivalences.length) {
