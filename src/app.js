@@ -8,6 +8,7 @@ import { openDatabase, migrate } from './db.js';
 import { createService, passwordsMatch, hashPassword, verifyPasswordHash } from './service.js';
 import { readCatalog } from './catalog-store.js';
 import { syncSeedCatalog, applyBundledSeed, bundledSeedInfo } from './seed-sync.js';
+import { applyAdminPasswordReset } from './admin-reset.js';
 import { httpError } from './http-error.js';
 
 const COOKIE = 'admin_session';
@@ -117,6 +118,11 @@ export async function createApp(options = {}) {
   const db = await openDatabase({ databaseUrl, sqlitePath });
   await migrate(db);
   await syncSeedCatalog(db, catalogPath, options.logger || console);
+  await applyAdminPasswordReset(db, {
+    token: options.resetAdminPasswordToken ?? process.env.RESET_ADMIN_PASSWORD_TOKEN ?? '',
+    envPasswordSet: Boolean(envPassword),
+    log: options.logger || console,
+  });
   const catalogRef = { current: await readCatalog(db) };
   const service = createService(db, catalogRef, { sessionSecret });
 

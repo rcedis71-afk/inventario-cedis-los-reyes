@@ -122,6 +122,17 @@ Pasos:
 
 Salud del servicio: `GET /api/health`.
 
+### Si se olvida la contraseña
+
+Se puede restablecer una sola vez con la variable `RESET_ADMIN_PASSWORD_TOKEN`:
+
+1. En el servidor, agrega `RESET_ADMIN_PASSWORD_TOKEN` con un valor nuevo (por ejemplo `2026-12-18-1`) y reinicia o vuelve a publicar.
+2. Al arrancar, si el valor es distinto del último usado (`app_meta`, clave `last_password_reset_token`), la app borra la contraseña guardada y cierra las sesiones de administrador. No toca inventarios, capturas, participantes ni catálogo. Queda en el log: `[admin] Contraseña de administrador restablecida`.
+3. Al abrir la app aparece otra vez **Crear contraseña de administrador**.
+4. Con el mismo valor, los siguientes reinicios no borran la contraseña nueva. Para volver a restablecer, usa un valor distinto.
+
+No aplica si `ADMIN_PASSWORD` está definida en el servidor.
+
 ## Catálogo semilla y su versión
 
 `seed/articulos.json` es el catálogo inicial. Trae un campo `version` y, al arrancar, la app calcula su huella (sha256) y la compara con la guardada en la base (`app_meta`, clave `seed_hash`):
