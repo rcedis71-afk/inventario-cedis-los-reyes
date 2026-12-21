@@ -17,6 +17,9 @@ const state = {
   catalogo: null,
   resetText: '',
   uploadMsg: '',
+  uploadStatus: null,
+  uploadAlert: null,
+  uploading: false,
   needsSetup: false,
   canChangePassword: false,
   q: '',
@@ -79,6 +82,7 @@ function header(extra = '') {
   return `<header class="top">
     <div class="logo-chip"><img src="/brand/logo-supermass.png" alt="Super Mass"></div>
     <div class="titles"><strong>Inventario Super Mass</strong><span class="sub">CEDIS Los Reyes</span></div>
+    <span class="calc-slot" data-calc-slot></span>
     <span class="install-slot" data-install-slot></span>
     ${extra}
   </header>`;
@@ -149,6 +153,58 @@ function bundledLabel(incluido) {
   return `Cargar catálogo incluido${fecha ? ` (${fecha}` : ''}${fecha ? ', ' : ' ('}${fmt(incluido.articulos)} artículos)`;
 }
 
+
+function uploadBanner() {
+  const status = state.uploadStatus;
+  if (state.uploading) return '<div class="upload-status loading" role="status">⏳ Subiendo y procesando base de datos…</div>';
+  if (!status) return state.uploadMsg ? `<div class="ok-box">${esc(state.uploadMsg)}</div>` : '';
+  if (status.ok) {
+    return `<div class="upload-banner" role="status">✓ Base de datos cargada correctamente: ${esc(status.archivo)} · ${fmt(status.articulos)} artículos · ${esc(fechaHora(status.actualizado || status.version) || '')}</div>`;
+  }
+  return `<div class="upload-status" role="alert" style="background:#fde8e8;border:2px solid var(--red);color:var(--red)">✕ Error al subir la base de datos: ${esc(status.reason)} <button class="text-btn" type="button" data-action="upload-alert">Ver detalle</button></div>`;
+}
+
+function detectedText(hojas) {
+  const hoja = (hojas || []).find((item) => item.detectadas && item.detectadas.codigo) || (hojas || [])[0];
+  if (!hoja) return '';
+  const labels = { codigo: 'código', descripcion: 'descripción', linea: 'línea', unidad: 'unidad', existencia: 'existencia', articulo: 'artículo', codigoCaja: 'código de caja', piezas: 'piezas' };
+  return Object.entries(hoja.detectadas || {}).map(([key, value]) => `${labels[key] || key}: ${value}`).join(' · ');
+}
+
+function uploadAlertHtml() {
+  const alert = state.uploadAlert;
+  if (!alert) return '';
+  if (alert.ok) {
+    const hojas = alert.hojas || [];
+    const hojaNames = hojas.map((h) => h.nombre).filter(Boolean);
+    const detected = detectedText(hojas);
+    const ignored = alert.columnasIgnoradas || [];
+    return `<div class="modal" id="dlgUploadAlert"><div class="sheet alert-ok" role="alertdialog" aria-labelledby="uploadAlertTitle">
+      <div class="alert-icon" aria-hidden="true">✅</div>
+      <h2 id="uploadAlertTitle">✓ Base de datos cargada correctamente</h2>
+      <ul class="alert-list">
+        <li><b>Archivo:</b> ${esc(alert.archivo || '—')}</li>
+        <li><b>Artículos cargados:</b> ${fmt(alert.articulos)}${alert.antes != null ? ` (antes había ${fmt(alert.antes)})` : ''}</li>
+        <li><b>Presentaciones de caja:</b> ${fmt(alert.equivalencias)}${alert.equivalenciasConservadas ? ' (se conservaron las que ya estaban, porque el archivo no trae cajas)' : ''}</li>
+        ${hojaNames.length ? `<li><b>Hoja usada:</b> ${esc(hojaNames.join(', '))}${hojas[0].filaEncabezado ? ` (encabezados en la fila ${hojas[0].filaEncabezado})` : ''}</li>` : ''}
+        ${detected ? `<li><b>Columnas detectadas:</b> ${esc(detected)}</li>` : ''}
+        ${ignored.length ? `<li><b>Columnas de costo/precio ignoradas:</b> ${esc(ignored.join(', '))} (nadie las ve al contar)</li>` : ''}
+        <li><b>Fecha de actualización:</b> ${esc(fechaHora(alert.actualizado || alert.version) || '—')}</li>
+      </ul>
+      <p class="muted">Las capturas que ya existían se conservan.</p>
+      <button class="btn primary block" type="button" data-action="upload-alert-close">Aceptar</button>
+    </div></div>`;
+  }
+  return `<div class="modal" id="dlgUploadAlert"><div class="sheet alert-bad" role="alertdialog" aria-labelledby="uploadAlertTitle">
+    <div class="alert-icon" aria-hidden="true">⛔</div>
+    <h2 id="uploadAlertTitle">✕ Error al subir la base de datos</h2>
+    ${alert.archivo ? `<p><b>Archivo:</b> ${esc(alert.archivo)}</p>` : ''}
+    <p>${esc(alert.reason)}</p>
+    <p class="alert-kept">La base de datos anterior se conservó intacta.</p>
+    <button class="btn primary block" type="button" data-action="upload-alert-close">Aceptar</button>
+  </div></div>`;
+}
+
 function catalogCard() {
   const cat = state.catalogo || {};
   const origen = cat.origen === 'manual' ? 'subido por el administrador' : 'incluido en la app';
@@ -156,13 +212,13 @@ function catalogCard() {
       <h2>Subir base (catálogo)</h2>
       <p class="lead">Catálogo actual: <b>${fmt(cat.articulos)} artículos</b> · ${fmt(cat.equivalencias)} presentaciones de caja</p>
       <p class="muted">Actualizado: ${esc(fechaHora(cat.version) || '—')} · Origen: ${esc(origen)}</p>
-      ${state.uploadMsg ? `<div class="ok-box">${esc(state.uploadMsg)}</div>` : ''}
+      ${uploadBanner()}
       <form data-action="upload">
-        <label>Archivo de la base (Excel, CSV o JSON)<input name="file" type="file" accept=".xlsx,.csv,.json,application/json" required></label>
-        <button class="btn primary block big" type="submit">Subir base (catálogo)</button>
+        <label>Archivo de la base (Excel, CSV o JSON)<input name="file" type="file" accept=".xlsx,.csv,.json,application/json" required ${state.uploading ? 'disabled' : ''}></label>
+        <button class="btn primary block big" type="submit" ${state.uploading ? 'disabled' : ''}>${state.uploading ? 'Subiendo y procesando base de datos…' : 'Subir base (catálogo)'}</button>
       </form>
       <p class="muted">Reemplaza el catálogo. Las capturas que ya existan se conservan. Las columnas de costo o precio se ignoran.</p>
-      <button class="btn yellow block" type="button" data-action="load-bundled">${esc(bundledLabel(cat.incluido))}</button>
+      <button class="btn yellow block" type="button" data-action="load-bundled" ${state.uploading ? 'disabled' : ''}>${state.uploading ? 'Subiendo y procesando base de datos…' : esc(bundledLabel(cat.incluido))}</button>
     </section>`;
 }
 
@@ -391,9 +447,10 @@ function catalogoTab() {
     <h2>Catálogo</h2>
     <p class="lead">${fmt(cat.articulos)} artículos · ${fmt(cat.equivalencias)} presentaciones de caja</p>
     <p class="muted">Sube Excel, CSV o JSON. El archivo reemplaza el catálogo. Las columnas de costo o precio se ignoran y no se muestran.</p>
+    ${uploadBanner()}
     <form data-action="upload">
-      <label>Archivo<input name="file" type="file" accept=".xlsx,.csv,.json,application/json" required></label>
-      <button class="btn primary block" type="submit">Cargar catálogo</button>
+      <label>Archivo<input name="file" type="file" accept=".xlsx,.csv,.json,application/json" required ${state.uploading ? 'disabled' : ''}></label>
+      <button class="btn primary block" type="submit" ${state.uploading ? 'disabled' : ''}>${state.uploading ? 'Subiendo y procesando base de datos…' : 'Cargar catálogo'}</button>
     </form>
   </div>`;
 }
@@ -454,7 +511,7 @@ function paint() {
     }[state.tab] || resumenTab;
     html = `${sessionHead()}${body()}</main>${modal()}`;
   }
-  app.innerHTML = html;
+  app.innerHTML = html + uploadAlertHtml();
   document.scrollingElement.scrollTop = y;
   if (state.refocus) {
     const el = $(state.refocus);
@@ -572,12 +629,16 @@ app.addEventListener('submit', async (event) => {
       return;
     }
     if (action === 'upload') {
-      const file = new FormData(form);
-      const result = await api('/api/admin/catalogo', { method: 'POST', body: file });
-      state.uploadMsg = `Listo: la base se cargó con ${fmt(result.articulos)} artículos y ${fmt(result.equivalencias)} presentaciones de caja. Las capturas se conservan.`;
-      toast('Base cargada');
-      state.catalogo = null;
-      await refresh();
+      const input = form.querySelector('input[type=file]');
+      const file = input?.files?.[0];
+      if (!file) {
+        showUploadError('', 'Elige un archivo de la base (Excel, CSV o JSON).');
+        return;
+      }
+      if (state.uploading) return;
+      const formData = new FormData();
+      formData.append('file', file, file.name);
+      await runUpload(file.name, () => uploadApi('/api/admin/catalogo', { method: 'POST', body: formData }));
       return;
     }
     if (action === 'confirm-reset') {
@@ -697,14 +758,21 @@ app.addEventListener('click', async (event) => {
       return;
     }
     if (action === 'load-bundled') {
+      if (state.uploading) return;
       const incluido = state.catalogo?.incluido;
       const label = bundledLabel(incluido).replace('Cargar ', '');
       if (!confirm(`¿Cargar el ${label}? Reemplaza el catálogo actual. Las capturas se conservan.`)) return;
-      const result = await api('/api/admin/catalogo/incluido', { method: 'POST', body: {} });
-      state.uploadMsg = `Listo: se cargó el catálogo incluido (${fmt(result.articulos)} artículos, ${fmt(result.equivalencias)} presentaciones de caja). Antes había ${fmt(result.antes)}. Las capturas se conservan.`;
-      toast('Catálogo incluido cargado');
-      state.catalogo = null;
-      await refresh();
+      await runUpload('Catálogo incluido en la app', () => uploadApi('/api/admin/catalogo/incluido', { method: 'POST', body: {} }));
+      return;
+    }
+    if (action === 'upload-alert') {
+      if (state.uploadStatus && !state.uploadStatus.ok) state.uploadAlert = state.uploadStatus;
+      paint();
+      return;
+    }
+    if (action === 'upload-alert-close') {
+      state.uploadAlert = null;
+      paint();
       return;
     }
     if (action === 'modal-close') {
@@ -756,6 +824,54 @@ setInterval(() => {
   if (active && ['INPUT', 'TEXTAREA', 'SELECT'].includes(active.tagName)) return;
   refresh(false).catch(() => {});
 }, 5000);
+
+function resetFileInputs() {
+  for (const input of document.querySelectorAll('form[data-action="upload"] input[type=file]')) input.value = '';
+}
+
+function showUploadError(archivo, reason) {
+  state.uploadStatus = { ok: false, archivo, reason };
+  state.uploadAlert = state.uploadStatus;
+  state.uploading = false;
+  resetFileInputs();
+  paint();
+}
+
+/** Subida de base: no cambia de pantalla en 401 para poder mostrar la alerta. */
+async function uploadApi(path, options) {
+  let res;
+  try {
+    res = await fetch(path, { method: options.method || 'GET', headers: options.headers || {}, body: options.body, credentials: 'same-origin' });
+  } catch {
+    throw new Error('No hay conexión con el servidor. Revisa tu internet y vuelve a intentarlo.');
+  }
+  const text = await res.text();
+  let data = {};
+  try { data = text ? JSON.parse(text) : {}; } catch { data = {}; }
+  if (res.status === 401) throw new Error('Tu sesión de administrador expiró. Vuelve a iniciar sesión y sube la base otra vez.');
+  if (res.status === 413) throw new Error(data.error || 'El archivo es demasiado grande.');
+  if (!res.ok) throw new Error(data.error || `El servidor respondió con un error (${res.status}).`);
+  return data;
+}
+
+async function runUpload(archivo, send) {
+  state.uploading = true;
+  state.uploadStatus = null;
+  state.uploadAlert = null;
+  state.uploadMsg = '';
+  paint();
+  try {
+    const result = await send();
+    state.uploadStatus = { ok: true, archivo: result.archivo || archivo, ...result };
+    state.uploadAlert = state.uploadStatus;
+    state.catalogo = null;
+    state.uploading = false;
+    resetFileInputs();
+    await refresh();
+  } catch (error) {
+    showUploadError(archivo, error.message || 'No se pudo subir la base de datos.');
+  }
+}
 
 boot();
 const money = (value) => (value == null || value === '' ? '—' : `$${Number(value).toFixed(2)}`);

@@ -100,12 +100,16 @@ export async function applyBundledSeed(db, catalogPath) {
     throw error;
   }
   const before = await db.get('SELECT COUNT(*) AS n FROM articles');
+  const beforeEq = await db.get('SELECT COUNT(*) AS n FROM equivalences');
   await writeCatalog(db, parsed);
   await setMeta(db, SEED_HASH_KEY, hash);
   await setMeta(db, SEED_VERSION_KEY, label);
   await setMeta(db, SOURCE_KEY, 'seed');
   return {
     antes: Number(before?.n || 0),
+    equivalenciasAntes: Number(beforeEq?.n || 0),
+    archivo: 'Catálogo incluido en la app',
+    hojas: (parsed.hojas || []).map((hoja) => ({ nombre: hoja.nombre, filaEncabezado: hoja.filaEncabezado, columnas: hoja.columnas, detectadas: hoja.detectadas })),
     articulos: parsed.articles.length,
     equivalencias: parsed.equivalences.length,
     seedVersion: label,

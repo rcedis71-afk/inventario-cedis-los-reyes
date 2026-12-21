@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import QRCode from 'qrcode';
 import { httpError } from './http-error.js';
 import { readCatalog, writeCatalog, toPublicArticle } from './catalog-store.js';
-import { parseCatalogBuffer } from './catalog-io.js';
+import { parseCatalogBuffer, validateCatalog } from './catalog-io.js';
 import { markCatalogManual } from './seed-sync.js';
 import { SIN_CLASIFICAR, buildDepartmentIndex, suggestDepartment } from '../public/js/department.js';
 import { consolidate, uncountedArticles, progressOf } from './consolidate.js';
@@ -854,14 +854,30 @@ export function createService(db, catalogRef, { sessionSecret }) {
     },
 
     async importCatalog(filename, buffer) {
-      const parsed = await parseCatalogBuffer(filename, buffer);
-      if (!parsed.articles.length && !parsed.equivalences.length) {
-        throw httpError(400, 'No encontré artículos. Revisa que el archivo tenga columnas como código y descripción.');
-      }
+      const parsed = validateCatalog(await parseCatalogBuffer(filename, buffer));
       const before = catalog().articles.length;
-      await writeCatalog(db, parsed);
+      const antesEquiv = catalog().equivalences;
+      // Si el archivo no trae presentaciones de caja, se conservan las que ya estaban
+      // (solo las de artículos que siguen en el catálogo nuevo).
+      let equivalences = parsed.equivalences;
+      let equivalenciasConservadas = false;
+      if (!equivalences.length && antesEquiv > 0) {
+        const codes = new Set(parsed.articles.map((article) => article.code));
+        equivalences = catalog().articles.flatMap((article) => (article.equivalences || [])
+          .filter(() => codes.has(article.code))
+          .map((item) => ({
+            articleCode: article.code,
+            barcode: item.barcode,
+            qty: item.qty,
+            packageName: item.packageName || '',
+            packageUnit: item.packageUnit || '',
+          })));
+        equivalenciasConservadas = equivalences.length > 0;
+      }
+      await writeCatalog(db, { articles: parsed.articles, equivalences });
       await markCatalogManual(db);
       await reloadCatalog();
+      const hojas = parsed.hojas || [];
       await audit(db, {
         sessionId: null,
         actorType: 'admin',
@@ -877,9 +893,20 @@ export function createService(db, catalogRef, { sessionSecret }) {
         },
       });
       return {
+        ok: true,
+        archivo: filename,
+        antes: before,
         articulos: catalog().articles.length,
         equivalencias: catalog().equivalences,
+        equivalenciasConservadas,
+        hojas: hojas.map((hoja) => ({
+          nombre: hoja.nombre,
+          filaEncabezado: hoja.filaEncabezado,
+          columnas: hoja.columnas,
+          detectadas: hoja.detectadas,
+        })),
         version: catalog().version,
+        actualizado: catalog().version,
         columnasIgnoradas: parsed.ignoredColumns,
       };
     },

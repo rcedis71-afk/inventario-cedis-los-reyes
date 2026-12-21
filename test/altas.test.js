@@ -283,7 +283,7 @@ test('PWA: manifiesto, iconos, botón Instalar app y formulario para dar de alta
     assert.equal(install.status, 200);
     assert.match(await install.text(), /Instalar app/);
     const sw = await (await fetch(`${ctx.base}/sw.js`)).text();
-    assert.match(sw, /supermass-inv-v5/);
+    assert.match(sw, /supermass-inv-v6/);
     assert.match(sw, /\/js\/install\.js/);
   } finally {
     await ctx.stop();

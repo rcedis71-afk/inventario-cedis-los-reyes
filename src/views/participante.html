@@ -54,6 +54,7 @@
       <strong id="hdrTitle">Inventario Super Mass</strong>
       <span id="hdrSub" class="sub">CEDIS Los Reyes</span>
     </div>
+    <span class="calc-slot" data-calc-slot></span>
     <span class="install-slot" data-install-slot></span>
   </header>
   <main>
@@ -104,6 +105,7 @@
       <input id="cntQty" inputmode="decimal" value="1">
       <button type="button" class="qbtn" id="qtyPlus">+</button>
     </div>
+    <button type="button" class="calc-mini" data-calc-for="cntQty" aria-label="Calculadora">Calculadora</button>
     <div id="cntPreview" class="preview"></div>
     <button id="btnSave" class="btn primary block" type="button">Guardar conteo</button>
     <button id="btnCountClose" class="btn ghost block" type="button">Cancelar</button>
@@ -148,9 +150,11 @@
     <label><span id="unkQtyLabel">Cantidad en piezas</span>
       <input id="unkQty" inputmode="decimal" value="1">
     </label>
+    <button type="button" class="calc-mini" data-calc-for="unkQty" aria-label="Calculadora">Calculadora</button>
     <label id="unkPerBoxWrap" hidden>Piezas por caja
       <input id="unkPerBox" inputmode="decimal" placeholder="Ej. 12">
     </label>
+    <button type="button" class="calc-mini" data-calc-for="unkPerBox" aria-label="Calculadora">Calculadora</button>
     <div id="unkPreview" class="preview"></div>
     <p class="muted">Zona: <b id="unkZone">—</b></p>
     <label>Nota / observación (opcional)
@@ -167,6 +171,7 @@
 <div id="toast" class="toast" hidden></div>
 <script src="/lib/html5-qrcode.min.js" defer></script>
 <script src="/js/install.js" type="module"></script>
+<script src="/js/calculator.js" type="module"></script>
 <script src="/participante.js" type="module"></script>
 </body>
 </html>

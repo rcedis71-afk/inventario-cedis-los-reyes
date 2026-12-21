@@ -76,7 +76,7 @@ function recordFailure(ip) {
 
 const upload = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 8 * 1024 * 1024, files: 1 },
+  limits: { fileSize: 15 * 1024 * 1024, files: 1 },
 });
 
 function manifestFor(start) {
@@ -416,7 +416,10 @@ export async function createApp(options = {}) {
 
   app.post('/api/admin/catalogo', requireAdmin, (req, res, next) => {
     upload.single('file')(req, res, (error) => {
-      if (error) return next(httpError(400, 'No se pudo leer el archivo. Usa Excel, CSV o JSON de hasta 8 MB.'));
+      if (error?.code === 'LIMIT_FILE_SIZE') {
+        return next(httpError(413, 'El archivo pesa más de 15 MB. Guarda solo la hoja de artículos o expórtalo de nuevo. La base anterior se conservó intacta.'));
+      }
+      if (error) return next(httpError(400, 'No se pudo recibir el archivo. Usa Excel (.xlsx), CSV o JSON. La base anterior se conservó intacta.'));
       return next();
     });
   }, wrap(async (req, res) => {

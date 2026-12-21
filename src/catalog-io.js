@@ -1,7 +1,7 @@
 import ExcelJS from 'exceljs';
 import { norm } from '../public/js/text.js';
 
-const COST_HEADER = /^(costo|costos|precio|precios|price|cost|importe|valor|costo unitario|precio venta|precio compra|precio de venta|precio de compra)$/;
+const COST_HEADER = /^(costo|costos|precio|precios|price|cost|importe|valor|margen|utilidad)\b|\b(costo|precio|price|cost)\b/;
 
 export function normHeader(value) {
   return norm(asText(value)).replace(/[^a-z0-9]+/g, ' ').trim();
@@ -59,7 +59,7 @@ function classify(headerCells) {
   const unidadEmpaque = findColumn(headers, ['unidad empaque']);
   const line = findColumn(headers, ['linea', 'departamento', 'depto']);
   const unit = findColumn(headers, ['unidad', 'um']);
-  const system = findColumn(headers, ['existencia', 'existencia sistema', 'stock', 'existencias']);
+  const system = findColumn(headers, ['existencia', 'existencia sistema', 'stock', 'existencias', 'existencia actual', 'exist']);
   const location = findColumn(headers, ['ubicacion', 'localizacion']);
   const brand = findColumn(headers, ['marca']);
   const box = findColumn(headers, ['codigo caja', 'barras caja', 'equivalencia', 'codigo empaque', 'barcode caja']);
@@ -95,6 +95,37 @@ function classify(headerCells) {
   return { kind: 'unknown', ignored };
 }
 
+function rowTexts(row) {
+  return (row || []).map((value) => asText(value)).filter(Boolean);
+}
+
+/** Describe qué columnas se reconocieron, para mostrarlo al administrador. */
+function describeLayout(layout, headerCells, headerAt, rows) {
+  const names = headerCells.map((cell) => asText(cell));
+  const at = (index) => (index >= 0 ? names[index] : null);
+  const detectadas = {};
+  if (layout.kind === 'articles') {
+    Object.assign(detectadas, {
+      codigo: at(layout.code),
+      descripcion: at(layout.description),
+      linea: at(layout.line),
+      unidad: at(layout.unit),
+      existencia: at(layout.system),
+    });
+  } else {
+    Object.assign(detectadas, { articulo: at(layout.article), codigoCaja: at(layout.barcode), piezas: at(layout.piezas) });
+  }
+  for (const key of Object.keys(detectadas)) if (!detectadas[key]) delete detectadas[key];
+  return {
+    tipo: layout.kind,
+    filaEncabezado: headerAt + 1,
+    columnas: names.filter(Boolean),
+    detectadas,
+    ignoradas: layout.ignored,
+    filasDatos: rows,
+  };
+}
+
 function cell(row, index) {
   if (index < 0) return '';
   return row[index];
@@ -104,7 +135,8 @@ export function tablesFromMatrix(matrix) {
   const articles = new Map();
   const equivalences = new Map();
   const ignored = [];
-  if (!matrix?.length) return { articles, equivalences, ignored };
+  const info = { vacia: !matrix?.length, candidatas: [], hoja: null };
+  if (!matrix?.length) return { articles, equivalences, ignored, info };
 
   let layout = null;
   let headerAt = -1;
@@ -116,7 +148,14 @@ export function tablesFromMatrix(matrix) {
       break;
     }
   }
-  if (!layout) return { articles, equivalences, ignored };
+  if (!layout) {
+    for (let i = 0; i < Math.min(matrix.length, 8); i += 1) {
+      const texts = rowTexts(matrix[i]);
+      if (texts.length > info.candidatas.length) info.candidatas = texts;
+    }
+    return { articles, equivalences, ignored, info };
+  }
+  info.hoja = describeLayout(layout, matrix[headerAt] || [], headerAt, matrix.length - headerAt - 1);
   ignored.push(...layout.ignored);
 
   for (const row of matrix.slice(headerAt + 1)) {
@@ -160,23 +199,52 @@ export function tablesFromMatrix(matrix) {
       });
     }
   }
-  return { articles, equivalences, ignored };
+  return { articles, equivalences, ignored, info };
 }
 
 function finish(parts) {
   const articles = new Map();
   const equivalences = new Map();
   const ignored = [];
+  const hojas = [];
+  const candidatas = [];
   for (const part of parts) {
     for (const [key, value] of part.articles) articles.set(key, value);
     for (const [key, value] of part.equivalences) equivalences.set(key, value);
     ignored.push(...part.ignored);
+    if (part.info?.hoja) hojas.push({ nombre: part.name || null, ...part.info.hoja });
+    if (part.info?.candidatas?.length > candidatas.length) candidatas.push(...part.info.candidatas);
   }
   return {
     articles: [...articles.values()],
     equivalences: [...equivalences.values()],
     ignoredColumns: [...new Set(ignored.map((name) => name.trim()).filter(Boolean))],
+    hojas,
+    columnasEncontradas: candidatas,
   };
+}
+
+function uploadError(message) {
+  const error = new Error(message);
+  error.status = 400;
+  return error;
+}
+
+function foundText(result) {
+  const cols = result.columnasEncontradas || [];
+  return cols.length ? ` Columnas encontradas: ${cols.slice(0, 15).join(', ')}.` : '';
+}
+
+/** Revisa el resultado y lanza errores claros en español si no sirve como catálogo. */
+export function validateCatalog(result) {
+  if (result.articles.length) return result;
+  if (result.equivalences.length) {
+    throw uploadError('El archivo solo trae presentaciones de caja, no la lista de artículos. Sube la hoja de "Existencia por artículo" con las columnas ARTICULO y DESCRIPCION. La base anterior se conservó intacta.');
+  }
+  if (!(result.hojas || []).length) {
+    throw uploadError(`No encontré las columnas de artículos (se esperan ARTICULO y DESCRIPCION).${foundText(result)} Revisa que sea el reporte "Existencia por artículo". La base anterior se conservó intacta.`);
+  }
+  throw uploadError('La hoja tiene encabezados pero no tiene artículos con código y descripción. La base anterior se conservó intacta.');
 }
 
 export function parseCsvCatalog(text) {
@@ -265,7 +333,7 @@ export async function parseXlsxCatalog(buffer) {
       });
       matrix.push(values);
     });
-    parts.push(tablesFromMatrix(matrix));
+    parts.push({ ...tablesFromMatrix(matrix), name: sheet.name });
   }
   return finish(parts);
 }
@@ -277,6 +345,10 @@ function looksLikeJson(buffer) {
 
 export async function parseCatalogBuffer(filename, buffer) {
   const name = (filename || '').toLowerCase();
+  if (!buffer || !buffer.length) throw uploadError('El archivo está vacío. La base anterior se conservó intacta.');
+  if (name.endsWith('.xls')) {
+    throw uploadError('El formato .xls (Excel 97-2003) no se puede leer. En Excel usa "Guardar como" → "Libro de Excel (.xlsx)" y vuelve a subirlo. La base anterior se conservó intacta.');
+  }
   if (name.endsWith('.json') || looksLikeJson(buffer)) {
     let payload;
     try {
@@ -294,5 +366,14 @@ export async function parseCatalogBuffer(filename, buffer) {
     return jsonArticles(payload);
   }
   if (name.endsWith('.csv') || name.endsWith('.txt')) return parseCsvCatalog(buffer.toString('utf8'));
-  return parseXlsxCatalog(buffer);
+  const isZip = buffer.length > 3 && buffer[0] === 0x50 && buffer[1] === 0x4b;
+  if (!isZip) {
+    throw uploadError('El archivo no es un Excel .xlsx, CSV ni JSON válido. La base anterior se conservó intacta.');
+  }
+  try {
+    return await parseXlsxCatalog(buffer);
+  } catch (cause) {
+    if (cause.status) throw cause;
+    throw uploadError('No se pudo leer el archivo de Excel; puede estar dañado o protegido con contraseña. Vuelve a guardarlo como .xlsx. La base anterior se conservó intacta.');
+  }
 }
