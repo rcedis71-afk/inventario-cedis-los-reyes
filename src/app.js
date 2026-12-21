@@ -9,6 +9,10 @@ import { createService, passwordsMatch, hashPassword, verifyPasswordHash } from 
 import { readCatalog } from './catalog-store.js';
 import { syncSeedCatalog, applyBundledSeed, bundledSeedInfo } from './seed-sync.js';
 import { applyAdminPasswordReset } from './admin-reset.js';
+import {
+  RECOVERY_KEYS, answerMatches, codeMatches, generateRecoveryCode, getMeta, hashAnswer, hashCode,
+  normalizeAnswer, recoveryStatus, setMeta,
+} from './recovery.js';
 import { httpError } from './http-error.js';
 
 const COOKIE = 'admin_session';
@@ -194,6 +198,9 @@ export async function createApp(options = {}) {
       throw httpError(400, 'La contraseña debe tener al menos 8 caracteres.');
     }
     if (password.length > 200) throw httpError(400, 'La contraseña es demasiado larga.');
+    if (password !== password.trim()) {
+      throw httpError(400, 'La contraseña no puede empezar ni terminar con espacios. Quítalos y vuelve a escribirla.');
+    }
     if (confirm !== undefined && confirm !== password) {
       throw httpError(400, 'Las contraseñas no coinciden.');
     }
@@ -225,13 +232,19 @@ export async function createApp(options = {}) {
   app.post('/api/admin/configurar', wrap(async (req, res) => {
     const ip = req.ip || req.socket.remoteAddress || 'local';
     if (tooManyAttempts(ip)) throw httpError(429, 'Demasiados intentos. Espera unos minutos.');
-    const { password, confirm } = req.body || {};
+    const { password, confirm, pregunta, respuesta } = req.body || {};
     const mode = await passwordMode();
     if (mode !== 'setup') {
       throw httpError(409, 'La contraseña de administrador ya está creada. Entra con ella.');
     }
     checkNewPassword(password, confirm);
+    const question = String(pregunta ?? '').trim().replace(/\s+/g, ' ').slice(0, 160);
+    if (question.length < 5) throw httpError(400, 'Elige o escribe una pregunta secreta de recuperación.');
+    if (normalizeAnswer(respuesta).length < 3) throw httpError(400, 'La respuesta secreta debe tener al menos 3 caracteres.');
     const hashed = await hashPassword(password);
+    const answerHash = await hashAnswer(respuesta);
+    const recoveryCode = generateRecoveryCode();
+    const codeHash = await hashCode(recoveryCode);
     // Inserción solo si no existe: si dos personas envían al mismo tiempo, solo la primera gana.
     const inserted = await db.run(
       'INSERT INTO app_meta (key, meta_value) VALUES (?, ?) ON CONFLICT (key) DO NOTHING',
@@ -240,9 +253,12 @@ export async function createApp(options = {}) {
     if (!inserted.changes) {
       throw httpError(409, 'La contraseña de administrador ya está creada. Entra con ella.');
     }
+    await setMeta(db, RECOVERY_KEYS.question, question);
+    await setMeta(db, RECOVERY_KEYS.answer, answerHash);
+    await setMeta(db, RECOVERY_KEYS.code, codeHash);
     const session = await service.login();
     setSessionCookie(res, req, session.token);
-    res.json({ ok: true });
+    res.json({ ok: true, recuperacion: { pregunta: question, codigo: recoveryCode } });
   }));
 
   app.post('/api/admin/login', wrap(async (req, res) => {
@@ -254,7 +270,11 @@ export async function createApp(options = {}) {
     const password = req.body?.password;
     if (!(await passwordIsValid(password))) {
       recordFailure(ip);
-      throw httpError(401, 'Contraseña incorrecta.');
+      const spaced = typeof password === 'string' && password !== password.trim()
+        && ((await passwordIsValid(password.trim())) );
+      throw httpError(401, spaced
+        ? 'Contraseña incorrecta: tiene espacios al inicio o al final. Bórralos y vuelve a intentar.'
+        : 'Contraseña incorrecta. Si la llenó el navegador, toca "Mostrar" para revisar qué escribió, o usa "¿Olvidaste tu contraseña?".');
     }
     const session = await service.login();
     setSessionCookie(res, req, session.token);
@@ -282,6 +302,104 @@ export async function createApp(options = {}) {
     // Cierra las demás sesiones de administrador; la actual sigue abierta.
     await db.run('DELETE FROM admin_sessions WHERE token_hash <> ?', [service.hashToken(req.adminToken)]);
     res.json({ ok: true });
+  }));
+
+
+  // Recuperación: estado público (solo dice si hay pregunta/código y el texto de la pregunta).
+  app.get('/api/admin/recuperacion/estado', wrap(async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const mode = await passwordMode();
+    if (mode === 'env') {
+      res.json({ ok: true, disponible: false, motivo: 'La contraseña está definida en el servidor (ADMIN_PASSWORD).' });
+      return;
+    }
+    const status = await recoveryStatus(db);
+    res.json({
+      ok: true,
+      disponible: mode === 'db' && (status.tienePregunta || status.tieneCodigo),
+      configurada: mode === 'db',
+      pregunta: status.pregunta,
+      tienePregunta: status.tienePregunta,
+      tieneCodigo: status.tieneCodigo,
+    });
+  }));
+
+  const recoveryAttempts = new Map();
+  function recoveryBlocked(ip) {
+    const now = Date.now();
+    const slot = recoveryAttempts.get(ip);
+    if (!slot || now > slot.reset) return false;
+    return slot.n >= 10;
+  }
+  function recordRecoveryFailure(ip) {
+    const now = Date.now();
+    let slot = recoveryAttempts.get(ip);
+    if (!slot || now > slot.reset) slot = { n: 0, reset: now + 15 * 60 * 1000 };
+    slot.n += 1;
+    recoveryAttempts.set(ip, slot);
+  }
+
+  // Restablecer con pregunta secreta o código de recuperación.
+  app.post('/api/admin/restablecer', wrap(async (req, res) => {
+    const ip = req.ip || req.socket.remoteAddress || 'local';
+    if (recoveryBlocked(ip)) throw httpError(429, 'Demasiados intentos fallidos. Espera 15 minutos y vuelve a intentar.');
+    if (envPassword) throw httpError(409, 'La contraseña está definida en el servidor (ADMIN_PASSWORD) y no se puede restablecer aquí.');
+    if ((await passwordMode()) === 'setup') throw httpError(409, 'Todavía no hay contraseña de administrador. Créala primero.');
+    const { metodo, respuesta, codigo, password, confirm } = req.body || {};
+    checkNewPassword(password, confirm);
+    let newCode = null;
+    if (metodo === 'pregunta') {
+      const stored = await getMeta(db, RECOVERY_KEYS.answer);
+      if (!stored) throw httpError(409, 'No hay pregunta secreta configurada. Usa el código de recuperación.');
+      if (!(await answerMatches(respuesta, stored))) {
+        recordRecoveryFailure(ip);
+        throw httpError(401, 'La respuesta secreta no es correcta.');
+      }
+    } else if (metodo === 'codigo') {
+      const stored = await getMeta(db, RECOVERY_KEYS.code);
+      if (!stored) throw httpError(409, 'No hay código de recuperación configurado. Usa la pregunta secreta.');
+      if (!(await codeMatches(codigo, stored))) {
+        recordRecoveryFailure(ip);
+        throw httpError(401, 'El código de recuperación no es correcto.');
+      }
+      newCode = generateRecoveryCode();
+    } else {
+      throw httpError(400, 'Elige si quieres restablecer con la pregunta secreta o con el código de recuperación.');
+    }
+    const hashed = await hashPassword(password);
+    await setMeta(db, META_KEY, hashed);
+    if (newCode) await setMeta(db, RECOVERY_KEYS.code, await hashCode(newCode));
+    await db.run('DELETE FROM admin_sessions');
+    recoveryAttempts.delete(ip);
+    const session = await service.login();
+    setSessionCookie(res, req, session.token);
+    res.json({ ok: true, codigoNuevo: newCode });
+  }));
+
+  // Panel: ver estado de recuperación.
+  app.get('/api/admin/recuperacion', requireAdmin, wrap(async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (envPassword) { res.json({ disponible: false }); return; }
+    res.json({ disponible: true, ...(await recoveryStatus(db)) });
+  }));
+
+  // Panel: guardar o cambiar pregunta y respuesta secreta.
+  app.post('/api/admin/recuperacion/pregunta', requireAdmin, wrap(async (req, res) => {
+    if (envPassword) throw httpError(409, 'La contraseña está definida en el servidor (ADMIN_PASSWORD).');
+    const question = String(req.body?.pregunta ?? '').trim().replace(/\s+/g, ' ').slice(0, 160);
+    if (question.length < 5) throw httpError(400, 'Elige o escribe una pregunta secreta.');
+    if (normalizeAnswer(req.body?.respuesta).length < 3) throw httpError(400, 'La respuesta secreta debe tener al menos 3 caracteres.');
+    await setMeta(db, RECOVERY_KEYS.question, question);
+    await setMeta(db, RECOVERY_KEYS.answer, await hashAnswer(req.body.respuesta));
+    res.json({ ok: true, pregunta: question });
+  }));
+
+  // Panel: generar un código de recuperación nuevo (el anterior deja de servir).
+  app.post('/api/admin/recuperacion/codigo', requireAdmin, wrap(async (req, res) => {
+    if (envPassword) throw httpError(409, 'La contraseña está definida en el servidor (ADMIN_PASSWORD).');
+    const code = generateRecoveryCode();
+    await setMeta(db, RECOVERY_KEYS.code, await hashCode(code));
+    res.json({ ok: true, codigo: code });
   }));
 
   app.post('/api/admin/logout', wrap(async (req, res) => {

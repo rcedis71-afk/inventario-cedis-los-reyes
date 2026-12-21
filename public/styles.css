@@ -443,3 +443,65 @@ ol.steps li { margin: 6px 0; }
 .top .titles { flex: 1 1 120px; min-width: 110px; }
 .top .calc-btn, .top .install-btn { padding: 6px 9px; font-size: 14px; }
 .calc-btn .calc-ico, .calc-mini .calc-ico { display: inline-block; }
+
+/* Contraseña: usuario oculto para el gestor de contraseñas y botón Mostrar/Ocultar */
+.sr-username {
+  position: absolute !important;
+  left: -10000px !important;
+  top: auto !important;
+  width: 1px !important;
+  height: 1px !important;
+  min-height: 0 !important;
+  padding: 0 !important;
+  margin: 0 !important;
+  border: 0 !important;
+  overflow: hidden !important;
+  opacity: 0;
+}
+form { position: relative; }
+.pw-wrap { position: relative; display: block; }
+.pw-wrap input { padding-right: 118px !important; }
+.pw-toggle {
+  position: absolute;
+  right: 6px;
+  bottom: 6px;
+  height: 44px;
+  min-width: 100px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 10px;
+  background: #f1f1f1;
+  font-weight: 700;
+  font-size: 15px;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+.pw-toggle[aria-pressed="true"] { background: #fff3b0; }
+.forgot-row { text-align: center; margin: 14px 0 4px; }
+.forgot-row .text-btn { font-size: 17px; font-weight: 700; text-decoration: underline; color: var(--red); background: transparent; }
+.sub-title { margin: 18px 0 4px; font-size: 19px; }
+.method-tabs { display: flex; gap: 8px; margin: 12px 0; }
+.method-tabs button {
+  flex: 1;
+  min-height: 48px;
+  border: 2px solid #ddd;
+  border-radius: 12px;
+  background: #fff;
+  font-weight: 700;
+  cursor: pointer;
+}
+.method-tabs button.active { border-color: var(--red); background: #fde8e8; color: var(--red); }
+.secret-question { background: #fff8cc; border-radius: 12px; padding: 10px 12px; }
+.code-box {
+  margin: 16px 0;
+  padding: 16px;
+  text-align: center;
+  font-size: 32px;
+  font-weight: 800;
+  letter-spacing: 2px;
+  border: 3px dashed var(--red);
+  border-radius: 14px;
+  background: #fff;
+  user-select: all;
+}
+.recovery-card h3 { margin: 16px 0 6px; font-size: 17px; }

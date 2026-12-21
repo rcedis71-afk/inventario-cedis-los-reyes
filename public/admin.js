@@ -27,6 +27,11 @@ const state = {
   error: '',
   modal: null,
   refocus: '',
+  recovery: null,
+  recoveryReveal: null,
+  afterReveal: null,
+  recoveryAdmin: null,
+  recoveryMsg: '',
 };
 
 const $ = (sel) => document.querySelector(sel);
@@ -88,6 +93,51 @@ function header(extra = '') {
   </header>`;
 }
 
+// Campo de usuario oculto: Chrome/Edge asocian la contraseña guardada al usuario fijo "administrador".
+const USERNAME_FIELD = '<input class="sr-username" type="text" name="username" value="administrador" autocomplete="username" readonly tabindex="-1" aria-hidden="true">';
+
+const PRESET_QUESTIONS = [
+  '¿Cuál es el modelo de tu camioneta?',
+  '¿Cómo se llama tu primera sucursal?',
+  '¿En qué ciudad naciste?',
+];
+
+let pwSeq = 0;
+function pwField(label, name, autocomplete, extra = 'required') {
+  pwSeq += 1;
+  const id = `pw-${name}-${pwSeq}`;
+  return `<label for="${id}">${label}
+      <span class="pw-wrap">
+        <input id="${id}" name="${name}" type="password" autocomplete="${autocomplete}" ${extra}>
+        <button class="pw-toggle" type="button" data-action="toggle-password" data-target="${id}" aria-controls="${id}" aria-pressed="false" aria-label="Mostrar ${esc(label.toLowerCase())}"><span aria-hidden="true">👁</span> Mostrar</button>
+      </span>
+    </label>`;
+}
+
+function questionFields(prefix, current = '') {
+  const isPreset = !current || PRESET_QUESTIONS.includes(current);
+  const selected = current && !PRESET_QUESTIONS.includes(current) ? '__otra__' : (current || PRESET_QUESTIONS[0]);
+  return `<label>Pregunta secreta de recuperación
+      <select name="pregunta_sel" data-question-select="${prefix}">
+        ${PRESET_QUESTIONS.map((q) => `<option value="${esc(q)}" ${selected === q ? 'selected' : ''}>${esc(q)}</option>`).join('')}
+        <option value="__otra__" ${selected === '__otra__' ? 'selected' : ''}>Escribir mi propia pregunta</option>
+      </select>
+    </label>
+    <label data-own-question="${prefix}" ${isPreset ? 'hidden' : ''}>Escribe tu pregunta
+      <input name="pregunta_propia" maxlength="160" value="${esc(isPreset ? '' : current)}" placeholder="Ej. ¿Cómo se llama mi perro?" ${isPreset ? '' : 'required'}>
+    </label>
+    ${pwField('Respuesta secreta', 'respuesta', 'off', 'required minlength="3" autocapitalize="off" spellcheck="false"')}
+    <p class="muted">No importan mayúsculas, acentos ni espacios de más.</p>`;
+}
+
+function questionFromForm(data) {
+  return data.pregunta_sel === '__otra__' ? String(data.pregunta_propia || '') : String(data.pregunta_sel || '');
+}
+
+function edgeSpaces(value) {
+  return typeof value === 'string' && value !== value.trim();
+}
+
 function loginView() {
   return `<section class="login">${header()}
     <main>
@@ -95,12 +145,12 @@ function loginView() {
       <h1>Inventario Super Mass</h1>
       <p class="lead">CEDIS Los Reyes · solo administrador</p>
       ${state.error ? `<div class="error">${esc(state.error)}</div>` : ''}
-      <form data-action="login">
-        <label>Contraseña
-          <input name="password" type="password" autocomplete="current-password" required minlength="8">
-        </label>
+      <form data-action="login" method="post" action="/api/admin/login" autocomplete="on">
+        ${USERNAME_FIELD}
+        ${pwField('Contraseña', 'password', 'current-password', 'required minlength="8"')}
         <button class="btn primary block" type="submit">Entrar</button>
       </form>
+      <p class="forgot-row"><button class="text-btn forgot-btn" type="button" data-action="forgot">¿Olvidaste tu contraseña?</button></p>
       <div class="empty"><img src="/brand/massito.png" alt="Massito, mascota de Super Mass"></div>
     </main>
     <footer class="foot">SUPER MAR MASS · CEDIS LOS REYES · ALMACÉN E INVENTARIOS</footer>
@@ -112,15 +162,15 @@ function setupView() {
     <main>
       <img class="brand-logo" src="/brand/logo-supermass.png" alt="Super Mass">
       <h1>Crear contraseña de administrador</h1>
-      <p class="lead">Primera vez: elige la contraseña del administrador (mínimo 8 caracteres). Guárdala en un lugar seguro.</p>
+      <p class="lead">Elige la contraseña del administrador (mínimo 8 caracteres, sin espacios al inicio ni al final). Si tu navegador pregunta si quieres guardarla, acepta.</p>
       ${state.error ? `<div class="error">${esc(state.error)}</div>` : ''}
-      <form data-action="setup">
-        <label>Nueva contraseña
-          <input name="password" type="password" autocomplete="new-password" required minlength="8">
-        </label>
-        <label>Confirmar contraseña
-          <input name="confirm" type="password" autocomplete="new-password" required minlength="8">
-        </label>
+      <form data-action="setup" method="post" action="/api/admin/configurar" autocomplete="on">
+        ${USERNAME_FIELD}
+        ${pwField('Nueva contraseña', 'password', 'new-password', 'required minlength="8"')}
+        ${pwField('Confirmar contraseña', 'confirm', 'new-password', 'required minlength="8"')}
+        <h2 class="sub-title">Recuperación de contraseña</h2>
+        <p class="muted">Elige una pregunta secreta y tu respuesta. Si algún día olvidas la contraseña, podrás restablecerla con esta respuesta o con el código de recuperación que te daremos al terminar.</p>
+        ${questionFields('setup')}
         <button class="btn primary block" type="submit">Guardar y entrar</button>
       </form>
       <div class="empty"><img src="/brand/massito.png" alt="Massito, mascota de Super Mass"></div>
@@ -129,15 +179,103 @@ function setupView() {
   </section>`;
 }
 
+function resetView() {
+  const info = state.recovery;
+  let body;
+  if (!info) {
+    body = '<p class="muted">Cargando…</p>';
+  } else if (!info.disponible) {
+    body = `<div class="error">${esc(info.motivo || (info.configurada === false
+      ? 'Todavía no hay contraseña de administrador. Crea una primero.'
+      : 'No hay pregunta secreta ni código de recuperación guardados. Pide que se restablezca el acceso y vuelve a crear tu contraseña.'))}</div>`;
+  } else {
+    const canQ = Boolean(info.tienePregunta);
+    const canC = Boolean(info.tieneCodigo);
+    let metodo = info.metodo || (canQ ? 'pregunta' : 'codigo');
+    if (metodo === 'pregunta' && !canQ) metodo = 'codigo';
+    if (metodo === 'codigo' && !canC) metodo = 'pregunta';
+    body = `<div class="method-tabs" role="tablist">
+        ${canQ ? `<button type="button" role="tab" data-action="reset-method" data-method="pregunta" class="${metodo === 'pregunta' ? 'active' : ''}">Con pregunta secreta</button>` : ''}
+        ${canC ? `<button type="button" role="tab" data-action="reset-method" data-method="codigo" class="${metodo === 'codigo' ? 'active' : ''}">Con código de recuperación</button>` : ''}
+      </div>
+      <form data-action="reset-password" method="post" action="/api/admin/restablecer" autocomplete="on">
+        ${USERNAME_FIELD}
+        <input type="hidden" name="metodo" value="${metodo}">
+        ${metodo === 'pregunta'
+          ? `<p class="secret-question"><b>Tu pregunta secreta:</b><br>${esc(info.pregunta || '')}</p>
+             ${pwField('Respuesta secreta', 'respuesta', 'off', 'required minlength="3" autocapitalize="off" spellcheck="false"')}`
+          : `<label>Código de recuperación
+               <input name="codigo" type="text" autocomplete="off" autocapitalize="characters" spellcheck="false" required placeholder="SM-XXXX-XXXX">
+             </label>
+             <p class="muted">Es el código SM-XXXX-XXXX que guardaste al crear tu contraseña o desde el panel.</p>`}
+        ${pwField('Nueva contraseña', 'password', 'new-password', 'required minlength="8"')}
+        ${pwField('Confirmar nueva contraseña', 'confirm', 'new-password', 'required minlength="8"')}
+        <button class="btn primary block" type="submit">Restablecer y entrar</button>
+      </form>`;
+  }
+  return `<section class="login">${header()}
+    <main>
+      <h1>Restablecer contraseña</h1>
+      <p class="lead">Puedes usar tu pregunta secreta o tu código de recuperación.</p>
+      ${state.error ? `<div class="error">${esc(state.error)}</div>` : ''}
+      ${body}
+      <p class="forgot-row"><button class="text-btn" type="button" data-action="back-login">← Volver a entrar</button></p>
+    </main>
+    <footer class="foot">SUPER MAR MASS · CEDIS LOS REYES · ALMACÉN E INVENTARIOS</footer>
+  </section>`;
+}
+
+function recoveryRevealView() {
+  const r = state.recoveryReveal || {};
+  return `<section class="login">${header()}
+    <main>
+      <h1>${esc(r.titulo || 'Tu código de recuperación')}</h1>
+      <p class="lead">Guárdalo en un lugar seguro. Con este código o con tu pregunta secreta${r.pregunta ? ` (“${esc(r.pregunta)}”)` : ''} puedes restablecer tu contraseña cuando quieras.</p>
+      <div class="code-box" id="recoveryCode" aria-label="Código de recuperación">${esc(r.codigo || '')}</div>
+      <div class="actions">
+        <button class="btn yellow" type="button" data-action="copy-code">Copiar código</button>
+        <button class="btn ghost" type="button" data-action="download-code">Descargar respaldo (.txt)</button>
+      </div>
+      <p class="muted">Si usas el código para restablecer tu contraseña, se generará uno nuevo y este dejará de servir.</p>
+      <button class="btn primary block" type="button" data-action="reveal-done">Ya lo guardé, continuar</button>
+    </main>
+    <footer class="foot">SUPER MAR MASS · CEDIS LOS REYES · ALMACÉN E INVENTARIOS</footer>
+  </section>`;
+}
+
 function passwordCard() {
   if (!state.canChangePassword) return '';
-  return `<form class="card" data-action="change-password">
+  return `<form class="card" data-action="change-password" method="post" action="/api/admin/contrasena" autocomplete="on">
       <h2>Cambiar contraseña de administrador</h2>
-      <label>Contraseña actual<input name="current" type="password" autocomplete="current-password" required></label>
-      <label>Nueva contraseña<input name="password" type="password" autocomplete="new-password" required minlength="8"></label>
-      <label>Confirmar nueva contraseña<input name="confirm" type="password" autocomplete="new-password" required minlength="8"></label>
+      ${USERNAME_FIELD}
+      ${pwField('Contraseña actual', 'current', 'current-password')}
+      ${pwField('Nueva contraseña', 'password', 'new-password', 'required minlength="8"')}
+      ${pwField('Confirmar nueva contraseña', 'confirm', 'new-password', 'required minlength="8"')}
       <button class="btn ghost block" type="submit">Cambiar contraseña</button>
     </form>`;
+}
+
+function recoveryCard() {
+  if (!state.canChangePassword) return '';
+  const info = state.recoveryAdmin;
+  const status = !info ? '' : `<ul class="alert-list">
+      <li><b>Pregunta secreta:</b> ${info.tienePregunta ? esc(info.pregunta) : 'Sin configurar'}</li>
+      <li><b>Código de recuperación:</b> ${info.tieneCodigo ? 'Configurado (solo tú lo conoces; genera uno nuevo si lo perdiste)' : 'Sin configurar'}</li>
+    </ul>`;
+  return `<section class="card recovery-card">
+      <h2>Recuperación de contraseña</h2>
+      <p class="muted">Si olvidas tu contraseña, en la pantalla de acceso toca “¿Olvidaste tu contraseña?” y usa tu pregunta secreta o tu código de recuperación.</p>
+      ${status}
+      ${state.recoveryMsg ? `<div class="ok-box">${esc(state.recoveryMsg)}</div>` : ''}
+      <form data-action="recovery-question" autocomplete="off">
+        <h3>${info?.tienePregunta ? 'Cambiar pregunta y respuesta secreta' : 'Configurar pregunta secreta'}</h3>
+        ${questionFields('panel', info?.pregunta || '')}
+        <button class="btn ghost block" type="submit">Guardar pregunta secreta</button>
+      </form>
+      <h3>Código de recuperación</h3>
+      <p class="muted">Al generar uno nuevo, el código anterior deja de servir.</p>
+      <button class="btn yellow block" type="button" data-action="regen-code">${info?.tieneCodigo ? 'Generar código de recuperación nuevo' : 'Generar código de recuperación'}</button>
+    </section>`;
 }
 
 function fechaHora(iso) {
@@ -248,6 +386,7 @@ function homeView() {
       </form>
       ${cards}
       ${passwordCard()}
+      ${recoveryCard()}
     </main>`;
 }
 
@@ -495,7 +634,8 @@ function modal() {
 function paint() {
   const y = document.scrollingElement.scrollTop;
   let html = '';
-  if (!state.me) html = state.needsSetup ? setupView() : loginView();
+  if (state.recoveryReveal) html = recoveryRevealView();
+  else if (!state.me) html = state.needsSetup ? setupView() : (state.view === 'reset' ? resetView() : loginView());
   else if (state.view === 'home') html = homeView();
   else {
     const body = {
@@ -511,7 +651,11 @@ function paint() {
     }[state.tab] || resumenTab;
     html = `${sessionHead()}${body()}</main>${modal()}`;
   }
-  app.innerHTML = html + uploadAlertHtml();
+  // Si el acceso ya está en pantalla (viene en admin.html), no se vuelve a dibujar:
+  // así no se borra lo que el navegador llenó ni lo que se escribió mientras cargaba.
+  const keepLogin = !state.me && !state.needsSetup && !state.recoveryReveal && state.view !== 'reset'
+    && !state.error && app.querySelector('[data-action="login"]');
+  if (!keepLogin) app.innerHTML = html + uploadAlertHtml();
   document.scrollingElement.scrollTop = y;
   if (state.refocus) {
     const el = $(state.refocus);
@@ -560,6 +704,7 @@ async function refresh(full = true) {
   try {
     if (state.view === 'home') {
       await loadSessions();
+      await loadRecoveryAdmin();
       try { state.catalogo = await api('/api/admin/catalogo'); } catch { /* se muestra sin datos */ }
     }
     if (state.view === 'session') {
@@ -581,21 +726,37 @@ app.addEventListener('submit', async (event) => {
   try {
     state.error = '';
     if (action === 'setup') {
+      if (edgeSpaces(data.password)) throw new Error('La contraseña no puede empezar ni terminar con espacios. Quítalos y vuelve a escribirla.');
       if (data.password !== data.confirm) throw new Error('Las contraseñas no coinciden.');
-      await api('/api/admin/configurar', { method: 'POST', body: { password: data.password, confirm: data.confirm } });
+      const pregunta = questionFromForm(data);
+      if (pregunta.trim().length < 5) throw new Error('Elige o escribe una pregunta secreta de recuperación.');
+      if (String(data.respuesta || '').trim().length < 3) throw new Error('La respuesta secreta debe tener al menos 3 caracteres.');
+      const result = await api('/api/admin/configurar', {
+        method: 'POST',
+        body: { password: data.password, confirm: data.confirm, pregunta, respuesta: data.respuesta },
+      });
+      rememberPassword(data.password);
       state.needsSetup = false;
       state.canChangePassword = true;
       state.me = true;
       state.view = 'home';
+      if (result.recuperacion?.codigo) {
+        state.recoveryReveal = { codigo: result.recuperacion.codigo, pregunta: result.recuperacion.pregunta, titulo: 'Contraseña creada · tu código de recuperación' };
+        state.afterReveal = 'home';
+        paint();
+        return;
+      }
       await refresh();
       return;
     }
     if (action === 'change-password') {
+      if (edgeSpaces(data.password)) throw new Error('La contraseña no puede empezar ni terminar con espacios. Quítalos y vuelve a escribirla.');
       if (data.password !== data.confirm) throw new Error('Las contraseñas no coinciden.');
       await api('/api/admin/contrasena', {
         method: 'POST',
         body: { current: data.current, password: data.password, confirm: data.confirm },
       });
+      rememberPassword(data.password);
       form.reset();
       toast('Contraseña cambiada');
       paint();
@@ -603,9 +764,42 @@ app.addEventListener('submit', async (event) => {
     }
     if (action === 'login') {
       await api('/api/admin/login', { method: 'POST', body: { password: data.password } });
+      rememberPassword(data.password);
       state.me = true;
       state.view = 'home';
       await refresh();
+      return;
+    }
+    if (action === 'reset-password') {
+      if (edgeSpaces(data.password)) throw new Error('La contraseña no puede empezar ni terminar con espacios. Quítalos y vuelve a escribirla.');
+      if (data.password !== data.confirm) throw new Error('Las contraseñas no coinciden.');
+      const result = await api('/api/admin/restablecer', {
+        method: 'POST',
+        body: { metodo: data.metodo, respuesta: data.respuesta, codigo: data.codigo, password: data.password, confirm: data.confirm },
+      });
+      rememberPassword(data.password);
+      state.needsSetup = false;
+      state.canChangePassword = true;
+      state.me = true;
+      state.view = 'home';
+      state.recovery = null;
+      if (result.codigoNuevo) {
+        state.recoveryReveal = { codigo: result.codigoNuevo, titulo: 'Contraseña restablecida · tu nuevo código de recuperación' };
+        state.afterReveal = 'home';
+        paint();
+        return;
+      }
+      toast('Contraseña restablecida');
+      await refresh();
+      return;
+    }
+    if (action === 'recovery-question') {
+      const pregunta = questionFromForm(data);
+      if (pregunta.trim().length < 5) throw new Error('Elige o escribe una pregunta secreta.');
+      await api('/api/admin/recuperacion/pregunta', { method: 'POST', body: { pregunta, respuesta: data.respuesta } });
+      state.recoveryMsg = 'Pregunta y respuesta secreta guardadas.';
+      await loadRecoveryAdmin();
+      paint();
       return;
     }
     if (action === 'create-session') {
@@ -679,6 +873,77 @@ app.addEventListener('click', async (event) => {
   if (!button || button.closest('form') && button.type === 'submit') return;
   const action = button.dataset.action;
   try {
+    if (action === 'toggle-password') {
+      const input = document.getElementById(button.dataset.target);
+      if (!input) return;
+      const show = input.type === 'password';
+      input.type = show ? 'text' : 'password';
+      button.setAttribute('aria-pressed', show ? 'true' : 'false');
+      button.innerHTML = `<span aria-hidden="true">${show ? '🙈' : '👁'}</span> ${show ? 'Ocultar' : 'Mostrar'}`;
+      return;
+    }
+    if (action === 'forgot') {
+      state.error = '';
+      state.view = 'reset';
+      state.recovery = null;
+      paint();
+      try {
+        const res = await fetch('/api/admin/recuperacion/estado', { credentials: 'same-origin', cache: 'no-store' });
+        state.recovery = await res.json();
+      } catch {
+        state.recovery = { disponible: false, motivo: 'No hay conexión con el servidor. Revisa tu internet.' };
+      }
+      paint();
+      return;
+    }
+    if (action === 'reset-method') {
+      if (state.recovery) state.recovery.metodo = button.dataset.method;
+      state.error = '';
+      paint();
+      return;
+    }
+    if (action === 'back-login') {
+      state.error = '';
+      state.view = 'login';
+      state.recovery = null;
+      paint();
+      return;
+    }
+    if (action === 'copy-code') {
+      const code = state.recoveryReveal?.codigo || '';
+      try { await navigator.clipboard.writeText(code); toast('Código copiado'); }
+      catch {
+        const range = document.createRange();
+        const el = $('#recoveryCode');
+        if (el) { range.selectNodeContents(el); const sel = getSelection(); sel.removeAllRanges(); sel.addRange(range); }
+        toast('Selecciona el código y cópialo');
+      }
+      return;
+    }
+    if (action === 'download-code') {
+      downloadRecoveryBackup();
+      return;
+    }
+    if (action === 'reveal-done') {
+      const next = state.afterReveal;
+      state.recoveryReveal = null;
+      state.afterReveal = null;
+      if (next === 'home-stay') { paint(); return; }
+      state.view = 'home';
+      await refresh();
+      return;
+    }
+    if (action === 'regen-code') {
+      if (state.recoveryAdmin?.tieneCodigo && !confirm('¿Generar un código de recuperación nuevo? El código anterior dejará de servir.')) return;
+      const result = await api('/api/admin/recuperacion/codigo', { method: 'POST', body: {} });
+      state.recoveryMsg = '';
+      state.recoveryReveal = { codigo: result.codigo, pregunta: state.recoveryAdmin?.pregunta, titulo: 'Tu nuevo código de recuperación' };
+      state.afterReveal = 'home-stay';
+      await loadRecoveryAdmin();
+      paint();
+      window.scrollTo(0, 0);
+      return;
+    }
     if (action === 'logout') {
       await api('/api/admin/logout', { method: 'POST', body: {} });
       state.me = false;
@@ -786,6 +1051,20 @@ app.addEventListener('click', async (event) => {
   }
 });
 
+app.addEventListener('change', (event) => {
+  const select = event.target.closest?.('select[data-question-select]');
+  if (!select) return;
+  const own = select.form?.querySelector(`[data-own-question="${select.dataset.questionSelect}"]`);
+  if (!own) return;
+  const isOwn = select.value === '__otra__';
+  own.hidden = !isOwn;
+  const input = own.querySelector('input');
+  if (input) {
+    input.required = isOwn;
+    if (isOwn) input.focus();
+  }
+});
+
 app.addEventListener('input', (event) => {
   if (event.target.id === 'resetConfirm') {
     state.resetText = event.target.value;
@@ -800,6 +1079,46 @@ app.addEventListener('input', (event) => {
   clearTimeout(app._search);
   app._search = setTimeout(() => refresh(), 250);
 });
+
+async function loadRecoveryAdmin() {
+  if (!state.canChangePassword) { state.recoveryAdmin = null; return; }
+  try { state.recoveryAdmin = await api('/api/admin/recuperacion'); } catch { state.recoveryAdmin = null; }
+}
+
+function rememberPassword(password) {
+  // Ayuda a Chrome/Edge a ofrecer "Guardar/Actualizar contraseña" aunque la página no se recargue.
+  try {
+    if (window.PasswordCredential && navigator.credentials?.store) {
+      navigator.credentials.store(new PasswordCredential({ id: 'administrador', name: 'Administrador', password })).catch(() => {});
+    }
+  } catch { /* el navegador decide */ }
+}
+
+function downloadRecoveryBackup() {
+  const r = state.recoveryReveal || {};
+  const lines = [
+    'Inventario Super Mass – CEDIS Los Reyes',
+    'Respaldo de recuperación de la contraseña de administrador',
+    `Fecha: ${new Date().toLocaleString('es-MX')}`,
+    '',
+    `Usuario: administrador`,
+    `Código de recuperación: ${r.codigo || ''}`,
+    r.pregunta ? `Pregunta secreta: ${r.pregunta}` : '',
+    '',
+    'Si olvidas tu contraseña, entra a la página de administrador, toca "¿Olvidaste tu contraseña?"',
+    'y usa este código o tu respuesta secreta. Guarda este archivo en un lugar seguro.',
+  ].filter((line, i, arr) => line !== '' || arr[i - 1] !== '');
+  const blob = new Blob([`${lines.join('\r\n')}\r\n`], { type: 'text/plain;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = 'respaldo-recuperacion-inventario-supermass.txt';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 2000);
+  toast('Respaldo descargado');
+}
 
 async function boot() {
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});

@@ -36,13 +36,14 @@ async function open(dir, { token = '', adminPassword = '' } = {}) {
 }
 
 async function setPassword(base, password) {
-  return jfetch(`${base}/api/admin/configurar`, { method: 'POST', body: { password, confirm: password } });
+  return jfetch(`${base}/api/admin/configurar`, { method: 'POST', body: { password, confirm: password, pregunta: '¿En qué ciudad naciste?', respuesta: 'Morelia' } });
 }
 
 test('restablecer contraseña: una vez por token; la nueva se conserva; otro token restablece otra vez', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'reset-'));
+  let app;
   try {
-    let app = await open(dir);
+    app = await open(dir);
     assert.equal((await app.estado()).needsSetup, true);
     const created = await setPassword(app.base, 'clave-olvidada');
     assert.equal(created.res.status, 200);
@@ -99,6 +100,7 @@ test('restablecer contraseña: una vez por token; la nueva se conserva; otro tok
     assert.equal((await app.estado()).needsSetup, true);
     await app.stop();
   } finally {
+    try { await app?.stop(); } catch { /* ya cerrado */ }
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

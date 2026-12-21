@@ -16,7 +16,24 @@
 <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
-<div id="app"></div>
+<div id="app"><section class="login" data-static-login>
+    <main>
+      <img class="brand-logo" src="/brand/logo-supermass.png" alt="Super Mass">
+      <h1>Inventario Super Mass</h1>
+      <p class="lead">CEDIS Los Reyes · solo administrador</p>
+      <form data-action="login" method="post" action="/api/admin/login" autocomplete="on">
+        <input class="sr-username" type="text" name="username" value="administrador" autocomplete="username" readonly tabindex="-1" aria-hidden="true">
+        <label for="pw-login-static">Contraseña
+          <span class="pw-wrap">
+            <input id="pw-login-static" name="password" type="password" autocomplete="current-password" required minlength="8">
+            <button class="pw-toggle" type="button" data-action="toggle-password" data-target="pw-login-static" aria-controls="pw-login-static" aria-pressed="false" aria-label="Mostrar contraseña"><span aria-hidden="true">👁</span> Mostrar</button>
+          </span>
+        </label>
+        <button class="btn primary block" type="submit">Entrar</button>
+      </form>
+      <p class="forgot-row"><button class="text-btn forgot-btn" type="button" data-action="forgot">¿Olvidaste tu contraseña?</button></p>
+    </main>
+  </section></div>
 <div id="toast" class="toast" hidden></div>
 <script src="/js/install.js" type="module"></script>
 <script src="/js/calculator.js" type="module"></script>

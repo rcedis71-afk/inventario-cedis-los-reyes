@@ -20,18 +20,18 @@ test('sin ADMIN_PASSWORD: arranca, pide crear contraseña y luego es acceso norm
     const early = await jfetch(`${ctx.base}/api/admin/login`, { method: 'POST', body: { password: 'lo-que-sea' } });
     assert.equal(early.res.status, 409);
 
-    const short = await jfetch(`${ctx.base}/api/admin/configurar`, { method: 'POST', body: { password: 'corta', confirm: 'corta' } });
+    const short = await jfetch(`${ctx.base}/api/admin/configurar`, { method: 'POST', body: { password: 'corta', confirm: 'corta', pregunta: '¿En qué ciudad naciste?', respuesta: 'Morelia' } });
     assert.equal(short.res.status, 400);
 
     const mismatch = await jfetch(`${ctx.base}/api/admin/configurar`, {
       method: 'POST',
-      body: { password: 'clave-nueva-1', confirm: 'clave-nueva-2' },
+      body: { password: 'clave-nueva-1', confirm: 'clave-nueva-2', pregunta: '¿En qué ciudad naciste?', respuesta: 'Morelia' },
     });
     assert.equal(mismatch.res.status, 400);
 
     const created = await jfetch(`${ctx.base}/api/admin/configurar`, {
       method: 'POST',
-      body: { password: 'clave-nueva-1', confirm: 'clave-nueva-1' },
+      body: { password: 'clave-nueva-1', confirm: 'clave-nueva-1', pregunta: '¿En qué ciudad naciste?', respuesta: 'Morelia' },
     });
     assert.equal(created.res.status, 200);
     const cookie = cookieOf(created.res);
@@ -44,7 +44,7 @@ test('sin ADMIN_PASSWORD: arranca, pide crear contraseña y luego es acceso norm
 
     const again = await jfetch(`${ctx.base}/api/admin/configurar`, {
       method: 'POST',
-      body: { password: 'otra-clave-99', confirm: 'otra-clave-99' },
+      body: { password: 'otra-clave-99', confirm: 'otra-clave-99', pregunta: '¿En qué ciudad naciste?', respuesta: 'Morelia' },
     });
     assert.equal(again.res.status, 409);
 
@@ -61,8 +61,8 @@ test('la contraseña creada se guarda cifrada y dos creaciones simultáneas solo
   const ctx = await boot(undefined, { adminPassword: '' });
   try {
     const [a, b] = await Promise.all([
-      jfetch(`${ctx.base}/api/admin/configurar`, { method: 'POST', body: { password: 'primera-clave', confirm: 'primera-clave' } }),
-      jfetch(`${ctx.base}/api/admin/configurar`, { method: 'POST', body: { password: 'segunda-clave', confirm: 'segunda-clave' } }),
+      jfetch(`${ctx.base}/api/admin/configurar`, { method: 'POST', body: { password: 'primera-clave', confirm: 'primera-clave', pregunta: '¿En qué ciudad naciste?', respuesta: 'Morelia' } }),
+      jfetch(`${ctx.base}/api/admin/configurar`, { method: 'POST', body: { password: 'segunda-clave', confirm: 'segunda-clave', pregunta: '¿En qué ciudad naciste?', respuesta: 'Morelia' } }),
     ]);
     const statuses = [a.res.status, b.res.status].sort();
     assert.deepEqual(statuses, [200, 409]);
@@ -76,7 +76,7 @@ test('el administrador con sesión puede cambiar la contraseña creada en la app
   try {
     const created = await jfetch(`${ctx.base}/api/admin/configurar`, {
       method: 'POST',
-      body: { password: 'clave-inicial', confirm: 'clave-inicial' },
+      body: { password: 'clave-inicial', confirm: 'clave-inicial', pregunta: '¿En qué ciudad naciste?', respuesta: 'Morelia' },
     });
     const cookie = cookieOf(created.res);
 
@@ -119,7 +119,7 @@ test('con ADMIN_PASSWORD definida se mantiene el acceso por variable y no hay cr
 
     const setup = await jfetch(`${ctx.base}/api/admin/configurar`, {
       method: 'POST',
-      body: { password: 'clave-nueva-1', confirm: 'clave-nueva-1' },
+      body: { password: 'clave-nueva-1', confirm: 'clave-nueva-1', pregunta: '¿En qué ciudad naciste?', respuesta: 'Morelia' },
     });
     assert.equal(setup.res.status, 409);
 
@@ -142,7 +142,7 @@ test('en la base solo queda el hash scrypt, no la contraseña', async () => {
   try {
     await jfetch(`${ctx.base}/api/admin/configurar`, {
       method: 'POST',
-      body: { password: 'clave-secreta-xyz', confirm: 'clave-secreta-xyz' },
+      body: { password: 'clave-secreta-xyz', confirm: 'clave-secreta-xyz', pregunta: '¿En qué ciudad naciste?', respuesta: 'Morelia' },
     });
     const Database = (await import('better-sqlite3')).default;
     const path = await import('node:path');
