@@ -116,7 +116,7 @@ test('calculadora: operaciones, precedencia y errores', () => {
   assert.throws(() => evaluate('5÷0'), /cero/);
 });
 
-test('interfaz: calculadora, alertas de subida y service worker v7', async () => {
+test('interfaz: calculadora, alertas de subida y service worker v8', async () => {
   const ctx = await boot();
   try {
     for (const asset of ['/js/calculator.js']) {
@@ -138,7 +138,7 @@ test('interfaz: calculadora, alertas de subida y service worker v7', async () =>
     assert.match(admin, /Error al subir la base de datos/);
     assert.match(admin, /Subiendo y procesando base de datos…/);
     const sw = await (await fetch(`${ctx.base}/sw.js`)).text();
-    assert.match(sw, /supermass-inv-v7/);
+    assert.match(sw, /supermass-inv-v8/);
     assert.match(sw, /\/js\/calculator\.js/);
   } finally {
     await ctx.stop();

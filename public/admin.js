@@ -440,14 +440,26 @@ function resumenTab() {
     </div>
     <div class="progress"><div style="width:${p.percent || 0}%"></div></div>
     <h2 style="margin-top:16px">Quién cuenta</h2>
-    ${people.length ? people.map((person) => `<div class="item">
+    ${people.length ? people.map((person) => `<div class="item person-row">
       <div class="grow"><div class="desc">${esc(person.name || 'Sin entrar')}</div>
       <div class="meta">${person.status === 'revoked' ? 'Enlace anulado' : person.status === 'invited' ? 'Todavía no entra' : 'Activo'} · ${fmt(person.activeLines)} capturas · visto ${hora(person.lastSeenAt) || '—'}</div></div>
-      <div class="badge">${fmt(person.qty)}</div></div>`).join('') : '<p class="muted">Crea enlaces en Participantes.</p>'}
+      <div class="badge">${fmt(person.qty)}</div>
+      ${deleteCountButton(person)}</div>`).join('') : '<p class="muted">Crea enlaces en Participantes.</p>'}
     <h2>Últimas capturas</h2>
     ${recent.length ? recent.map((line) => `<div class="item"><div class="grow"><div class="desc">${esc(line.description)}</div>
       <div class="meta">${esc(line.participantName)} · ${esc(line.zone)} · ${hora(line.capturedAt)}</div></div>
       <div class="badge">${fmt(line.qty)}</div></div>`).join('') : `<div class="empty"><img src="/brand/massito.png" alt="Massito"><p>Aún no hay conteos.</p></div>`}`;
+}
+
+function personCaptureCount(person) {
+  const total = person.totalLines ?? person.activeLines ?? 0;
+  return Number(total) || 0;
+}
+
+function deleteCountButton(person) {
+  const n = personCaptureCount(person);
+  if (!n) return '<button class="btn ghost small delete-count" type="button" disabled title="Sin capturas">Sin capturas</button>';
+  return `<button class="btn danger small delete-count" type="button" data-action="ask-delete-count" data-id="${esc(person.id)}" data-name="${esc(person.name || 'Sin nombre')}" data-zones="${esc((person.zones || []).join(', '))}" data-count="${n}">Eliminar conteo</button>`;
 }
 
 function participantesTab() {
@@ -459,7 +471,8 @@ function participantesTab() {
     ${person.status === 'revoked' ? '' : `<img class="qr" alt="Código QR para unirse" src="${person.qrDataUrl || ''}">
       <input class="field linkbox" readonly value="${esc(person.joinUrl || '')}">
       <button class="btn yellow block" type="button" data-action="copy" data-url="${esc(person.joinUrl || '')}">Copiar enlace</button>`}
-    <div class="row">
+    <div class="row person-actions">
+      ${deleteCountButton(person)}
       ${person.status === 'revoked'
         ? `<button class="btn ghost" type="button" data-action="restore-person" data-id="${esc(person.id)}">Reactivar enlace</button>`
         : `<button class="btn danger" type="button" data-action="revoke-person" data-id="${esc(person.id)}">Anular enlace</button>`}
@@ -572,11 +585,14 @@ function noSistemaTab() {
 function historialTab() {
   if (!state.historial.length) return `<div class="empty"><img src="/brand/massito.png" alt="Massito"><p>El historial está vacío.</p></div>`;
   return state.historial.map((event) => {
-    const label = event.action === 'inventario.reiniciar' ? 'Inventario reiniciado' : event.action;
+    const labels = { 'inventario.reiniciar': 'Inventario reiniciado', 'participante.conteo_eliminar': 'Conteo de participante eliminado' };
+    const label = labels[event.action] || event.action;
     const extra = event.action === 'inventario.reiniciar' && event.detail?.capturasBorradas !== undefined
       ? ` · ${fmt(event.detail.capturasBorradas)} capturas borradas` : '';
+    const extraPerson = event.action === 'participante.conteo_eliminar'
+      ? ` · ${esc(event.detail?.participante || 'Sin nombre')} · ${fmt(event.detail?.capturasEliminadas)} capturas eliminadas` : '';
     return `<div class="item"><div class="grow"><div class="desc">${esc(label)}</div>
-    <div class="meta">${esc(event.actorName || '')} · ${hora(event.createdAt)}${extra}${event.detail?.reason ? ` · ${esc(event.detail.reason)}` : ''}</div></div></div>`;
+    <div class="meta">${esc(event.actorName || '')} · ${hora(event.createdAt)}${extra}${extraPerson}${event.detail?.reason ? ` · ${esc(event.detail.reason)}` : ''}</div></div></div>`;
   }).join('');
 }
 
@@ -597,6 +613,19 @@ function catalogoTab() {
 function modal() {
   if (!state.modal) return '';
   const modal = state.modal;
+  if (modal.type === 'delete-count') {
+    const n = Number(modal.count) || 0;
+    return `<div class="modal" id="dlgDeleteCount"><div class="sheet" role="alertdialog" aria-modal="true" aria-labelledby="deleteCountTitle">
+      <h2 id="deleteCountTitle">¿Estás seguro de que deseas eliminar la partida?</h2>
+      <p class="delete-count-detail">Se eliminarán <b>${fmt(n)} captura${n === 1 ? '' : 's'}</b> de <b>${esc(modal.name)}</b>${modal.zones ? ` (zona: ${esc(modal.zones)})` : ''}. Los conteos de los demás participantes no se tocan y su enlace seguirá funcionando.</p>
+      <p class="muted">Incluye sus artículos del catálogo y los de “Para dar de alta”. Quedará registrado en el historial.</p>
+      ${state.error ? `<div class="error">${esc(state.error)}</div>` : ''}
+      <div class="row modal-actions">
+        <button class="btn ghost" type="button" data-action="modal-close">Cancelar</button>
+        <button class="btn danger" type="button" data-action="confirm-delete-count" ${state.deletingCount ? 'disabled' : ''}>${state.deletingCount ? 'Eliminando…' : 'Sí, eliminar'}</button>
+      </div>
+    </div></div>`;
+  }
   if (modal.type === 'reset') {
     const ok = state.resetText.trim().toUpperCase() === 'REINICIAR';
     return `<div class="modal"><form class="sheet" data-action="confirm-reset">
@@ -1013,6 +1042,37 @@ app.addEventListener('click', async (event) => {
     if (action === 'ask-restore') {
       state.modal = { type: 'reason', id: button.dataset.id, op: 'reactivar', title: 'Reactivar captura' };
       paint();
+      return;
+    }
+    if (action === 'ask-delete-count') {
+      state.modal = { type: 'delete-count', id: button.dataset.id, name: button.dataset.name, zones: button.dataset.zones, count: button.dataset.count };
+      state.error = '';
+      paint();
+      return;
+    }
+    if (action === 'confirm-delete-count') {
+      const modal = state.modal;
+      if (!modal || modal.type !== 'delete-count' || state.deletingCount) return;
+      state.deletingCount = true;
+      state.error = '';
+      paint();
+      try {
+        const result = await api(`/api/admin/sesiones/${state.sessionId}/participantes/${modal.id}/eliminar-conteo`, { method: 'POST', body: {} });
+        state.modal = null;
+        state.deletingCount = false;
+        state.consolidado = [];
+        state.repetidos = [];
+        state.capturas = [];
+        state.noSistema = null;
+        state.sinContar = { total: 0, rows: [] };
+        await refresh();
+        const n = Number(result.eliminadas) || 0;
+        toast(`Conteo de ${result.participante?.name || modal.name} eliminado: ${fmt(n)} captura${n === 1 ? '' : 's'}`);
+      } catch (error) {
+        state.deletingCount = false;
+        state.error = error.message;
+        paint();
+      }
       return;
     }
     if (action === 'ask-reset') {

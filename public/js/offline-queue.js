@@ -99,6 +99,21 @@ export function createOfflineQueue(storage, key = 'inv_queue_v1') {
       await write(data);
       return before - data.items.length;
     },
+    // Tras eliminar el conteo de este participante: quita del teléfono lo ya enviado antes de la eliminación
+    // y lo pendiente capturado antes de ella. Lo capturado después se conserva.
+    async applyParticipantClear(clearedAt, clearedCapture) {
+      if (!clearedAt) return 0;
+      const limit = String(clearedCapture || clearedAt);
+      const data = await read();
+      const before = data.items.length;
+      data.items = data.items.filter((item) => {
+        const captured = item.capturedAt ? String(item.capturedAt) : '';
+        if (item.sync === 'synced') return Boolean(captured && captured > limit);
+        return Boolean(captured && captured > limit);
+      });
+      await write(data);
+      return before - data.items.length;
+    },
     async remove(clientId) {
       const data = await read();
       data.items = data.items.filter((item) => item.clientId !== clientId);

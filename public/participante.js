@@ -57,6 +57,16 @@ async function checkEpoch(session) {
   }
 }
 
+async function checkParticipantClear(data) {
+  const clearedAt = data?.participantClearedAt;
+  if (!clearedAt) return;
+  const stored = await ui.storage.get(`cleared:${token}`);
+  if (stored === clearedAt) return;
+  const removed = await ui.queue.applyParticipantClear(clearedAt, data.participantClearedCapture);
+  await ui.storage.set(`cleared:${token}`, clearedAt);
+  if (removed > 0) toast(`El administrador eliminó tu conteo. Se quitaron ${removed} capturas anteriores; puedes volver a contar.`, 4500);
+}
+
 function fmt(n) {
   return Number(n || 0).toLocaleString('es-MX', { maximumFractionDigits: 3 });
 }
@@ -254,6 +264,7 @@ async function flush() {
     const dropped = await ui.queue.dropDiscarded(data.discarded || []);
     if (dropped > 0) toast(`El administrador reinició este inventario. Se quitaron ${dropped} capturas anteriores de tu teléfono.`, 4000);
     if (data.epoch !== undefined) await checkEpoch({ epoch: data.epoch, resetAt: data.resetAt });
+    await checkParticipantClear(data);
     await ui.queue.mergeServer(data.lines || []);
     const left = await ui.queue.pending();
     if (startedOffline && data.accepted?.length && left.length === 0) toast('¡Sincronizado! Lo que contaste sin señal ya está en el inventario.', 2500);
@@ -277,6 +288,7 @@ async function enterApp(profile) {
   show('screenApp');
   await loadCatalog(profile.catalogVersion);
   await checkEpoch(profile.session);
+  await checkParticipantClear(profile);
   await ui.queue.mergeServer(profile.lines || []);
   renderResults();
   await renderMine();

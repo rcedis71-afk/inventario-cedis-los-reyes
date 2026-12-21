@@ -11,6 +11,7 @@ import { parseZones, round3 } from '../public/js/text.js';
 
 const SESSION_MS = 12 * 60 * 60 * 1000;
 const RESET_MESSAGE = 'El administrador reinició este inventario. Esta captura anterior ya no se envía.';
+const CLEARED_MESSAGE = 'El administrador eliminó tu conteo. Esta captura anterior ya no se envía; puedes volver a contar.';
 
 function nowIso() {
   return new Date().toISOString();
@@ -96,6 +97,7 @@ function mapParticipant(row) {
     joinedAt: row.joined_at,
     revokedAt: row.revoked_at,
     lastSeenAt: row.last_seen_at,
+    ...(row.total_lines === undefined ? {} : { totalLines: Number(row.total_lines || 0) }),
   };
 }
 
@@ -234,7 +236,9 @@ export function createService(db, catalogRef, { sessionSecret }) {
 
   async function loadParticipants(sessionId) {
     const rows = await db.all(
-      'SELECT id, session_id, name, token, status, zones, created_at, joined_at, revoked_at, last_seen_at FROM participants WHERE session_id = ? ORDER BY created_at ASC',
+      `SELECT p.id, p.session_id, p.name, p.token, p.status, p.zones, p.created_at, p.joined_at, p.revoked_at, p.last_seen_at,
+              (SELECT COUNT(*) FROM count_lines l WHERE l.participant_id = p.id) AS total_lines
+       FROM participants p WHERE p.session_id = ? ORDER BY p.created_at ASC`,
       [sessionId],
     );
     return rows;
@@ -479,6 +483,57 @@ export function createService(db, catalogRef, { sessionSecret }) {
         });
       });
       return { session: mapSession(await mustSession(id)), capturasBorradas: deleted, epoch };
+    },
+
+    // Eliminar el conteo de UN participante: borra solo sus capturas (del catálogo y
+    // "Para dar de alta"), conserva su enlace y zonas, y deja marca para que su teléfono
+    // no vuelva a subir las capturas anteriores desde la cola sin señal.
+    async deleteParticipantCounts(sessionId, participantId) {
+      await mustSession(sessionId);
+      const person = await db.get('SELECT * FROM participants WHERE id = ? AND session_id = ?', [participantId, sessionId]);
+      if (!person) throw httpError(404, 'No encontré a ese participante en este inventario.');
+      let deleted = 0;
+      let clearedAt = null;
+      await db.transaction(async (tx) => {
+        const lines = await tx.all(
+          'SELECT client_id, captured_at FROM count_lines WHERE session_id = ? AND participant_id = ?',
+          [sessionId, participantId],
+        );
+        clearedAt = nowIso();
+        for (const line of lines) {
+          await tx.run(
+            `INSERT INTO reset_discards (session_id, client_id, discarded_at) VALUES (?, ?, ?)
+             ON CONFLICT (session_id, client_id) DO NOTHING`,
+            [sessionId, line.client_id, clearedAt],
+          );
+        }
+        const result = await tx.run('DELETE FROM count_lines WHERE session_id = ? AND participant_id = ?', [sessionId, participantId]);
+        deleted = Number(result.changes || 0);
+        const previous = await tx.get('SELECT last_cleared_capture FROM participant_clears WHERE participant_id = ?', [participantId]);
+        // Capturas guardadas en el teléfono sin señal antes de eliminar: se descartan por su hora de captura.
+        let lastCapture = previous?.last_cleared_capture || null;
+        for (const line of lines) {
+          if (line.captured_at && (!lastCapture || String(line.captured_at) > String(lastCapture))) lastCapture = String(line.captured_at);
+        }
+        if (!lastCapture || lastCapture < clearedAt) lastCapture = clearedAt;
+        await tx.run(
+          `INSERT INTO participant_clears (participant_id, session_id, cleared_at, last_cleared_capture) VALUES (?, ?, ?, ?)
+           ON CONFLICT (participant_id) DO UPDATE SET cleared_at = excluded.cleared_at, last_cleared_capture = excluded.last_cleared_capture`,
+          [participantId, sessionId, clearedAt, lastCapture],
+        );
+        await audit(tx, {
+          sessionId,
+          actorType: 'admin',
+          actorName: 'Administrador',
+          action: 'participante.conteo_eliminar',
+          entity: 'participante',
+          entityId: participantId,
+          detail: { mensaje: 'Conteo de participante eliminado', participante: person.name || '', capturasEliminadas: deleted },
+        });
+      });
+      const rows = await loadParticipants(sessionId);
+      const stats = participantStats(rows, await loadLines(sessionId)).find((item) => item.id === participantId);
+      return { ok: true, eliminadas: deleted, clearedAt, participante: stats || mapParticipant(person) };
     },
 
     async setSessionStatus(id, status) {
@@ -985,8 +1040,11 @@ export function createService(db, catalogRef, { sessionSecret }) {
           capturedAt: line.capturedAt,
           voidReason: line.voidReason,
         }));
+      const clearRow = await db.get('SELECT cleared_at, last_cleared_capture FROM participant_clears WHERE participant_id = ?', [ctx.participant.id]);
       return {
         participant: ctx.participant,
+        participantClearedAt: clearRow?.cleared_at || null,
+        participantClearedCapture: clearRow ? String(clearRow.last_cleared_capture || clearRow.cleared_at) : null,
         session: {
           id: ctx.session.id,
           name: ctx.session.name,
@@ -1018,6 +1076,8 @@ export function createService(db, catalogRef, { sessionSecret }) {
       const rejected = [];
       const discardedIds = [];
       const seen = new Set();
+      const clearRow = await db.get('SELECT cleared_at, last_cleared_capture FROM participant_clears WHERE participant_id = ?', [ctx.participant.id]);
+      const participantClear = new Map(clearRow ? [[ctx.participant.id, clearRow]] : []);
       for (const input of inputs) {
         const clientId = String(input?.clientId || input?.client_id || '').trim();
         if (seen.has(clientId)) {
@@ -1028,11 +1088,11 @@ export function createService(db, catalogRef, { sessionSecret }) {
         try {
           const prepared = prepareLine(input);
           const currentEpoch = Number(ctx.session.epoch || 0);
-          if (currentEpoch > 0) {
-            const discarded = await db.get(
-              'SELECT client_id FROM reset_discards WHERE session_id = ? AND client_id = ?',
-              [ctx.session.id, prepared.clientId],
-            );
+          const discarded = await db.get(
+            'SELECT client_id FROM reset_discards WHERE session_id = ? AND client_id = ?',
+            [ctx.session.id, prepared.clientId],
+          );
+          if (currentEpoch > 0 || discarded) {
             const rawEpoch = input?.epoch ?? input?.epoca;
             const itemEpoch = rawEpoch === undefined || rawEpoch === null || rawEpoch === '' ? null : Number(rawEpoch);
             let stale = Boolean(discarded);
@@ -1049,6 +1109,13 @@ export function createService(db, catalogRef, { sessionSecret }) {
               rejected.push({ clientId: prepared.clientId, error: RESET_MESSAGE, code: 'reiniciado' });
               continue;
             }
+          }
+          // Conteo de este participante eliminado por el administrador: lo capturado antes ya no se sube.
+          const cleared = participantClear.get(ctx.participant.id);
+          if (cleared && prepared.capturedAt <= String(cleared.last_cleared_capture || cleared.cleared_at)) {
+            discardedIds.push(prepared.clientId);
+            rejected.push({ clientId: prepared.clientId, error: CLEARED_MESSAGE, code: 'reiniciado' });
+            continue;
           }
           const existing = await db.get(
             'SELECT id FROM count_lines WHERE participant_id = ? AND client_id = ?',
@@ -1135,7 +1202,11 @@ export function createService(db, catalogRef, { sessionSecret }) {
           capturedAt: line.capturedAt,
           voidReason: line.voidReason,
         }));
-      return { accepted, rejected, discarded: discardedIds, epoch: Number(ctx.session.epoch || 0), resetAt: ctx.session.resetAt || null, lines };
+      return {
+        accepted, rejected, discarded: discardedIds, epoch: Number(ctx.session.epoch || 0), resetAt: ctx.session.resetAt || null, lines,
+        participantClearedAt: clearRow?.cleared_at || null,
+        participantClearedCapture: clearRow ? String(clearRow.last_cleared_capture || clearRow.cleared_at) : null,
+      };
     },
 
     async voidOwnLine(token, clientId, reason) {

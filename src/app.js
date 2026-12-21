@@ -486,6 +486,11 @@ export async function createApp(options = {}) {
     res.json(await service.updateParticipant(req.params.id, { name: req.body?.name, zones: req.body?.zones }));
   }));
 
+  // Eliminar el conteo de un solo participante (sus capturas), conservando su enlace.
+  app.post('/api/admin/sesiones/:id/participantes/:participanteId/eliminar-conteo', requireAdmin, wrap(async (req, res) => {
+    res.json(await service.deleteParticipantCounts(req.params.id, req.params.participanteId));
+  }));
+
   app.post('/api/admin/participantes/:id/anular', requireAdmin, wrap(async (req, res) => {
     res.json(await service.setParticipantStatus(req.params.id, 'revoked'));
   }));

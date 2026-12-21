@@ -505,3 +505,14 @@ form { position: relative; }
   user-select: all;
 }
 .recovery-card h3 { margin: 16px 0 6px; font-size: 17px; }
+
+/* Eliminar conteo de un participante */
+.person-row { align-items: center; flex-wrap: wrap; }
+.delete-count { flex: 0 0 auto; white-space: nowrap; }
+.delete-count:disabled { opacity: .55; cursor: default; }
+.person-actions { flex-wrap: wrap; margin-top: 8px; }
+.person-actions .btn { flex: 1 1 140px; }
+.delete-count-detail { background: #fde8e8; border-radius: 12px; padding: 10px 12px; }
+.modal-actions { margin-top: 12px; }
+.modal-actions .btn { flex: 1 1 120px; }
+.modal-actions .btn.danger { background: var(--red); color: #fff; }

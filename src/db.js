@@ -105,6 +105,13 @@ CREATE TABLE IF NOT EXISTS audit_log (
 
 CREATE INDEX IF NOT EXISTS idx_audit_session ON audit_log(session_id, created_at);
 
+CREATE TABLE IF NOT EXISTS participant_clears (
+  participant_id TEXT PRIMARY KEY,
+  session_id TEXT NOT NULL,
+  cleared_at TEXT NOT NULL,
+  last_cleared_capture TEXT
+);
+
 CREATE TABLE IF NOT EXISTS reset_discards (
   session_id TEXT NOT NULL,
   client_id TEXT NOT NULL,

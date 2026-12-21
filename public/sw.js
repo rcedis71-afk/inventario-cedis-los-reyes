@@ -1,4 +1,4 @@
-const CACHE = 'supermass-inv-v7';
+const CACHE = 'supermass-inv-v8';
 const PRECACHE = [
   '/',
   '/participante.html',
