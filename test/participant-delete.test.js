@@ -162,7 +162,7 @@ test('eliminar conteo de un participante (Postgres)', { skip: !pgUrl }, async ()
   } finally { await ctx.stop(); }
 });
 
-test('interfaz: botón Eliminar conteo y confirmación, service worker v8', async () => {
+test('interfaz: botón Eliminar conteo y confirmación, service worker v9', async () => {
   const ctx = await start('');
   try {
     const js = await (await fetch(`${ctx.base}/admin.js`)).text();
@@ -173,6 +173,6 @@ test('interfaz: botón Eliminar conteo y confirmación, service worker v8', asyn
     assert.match(js, /eliminar-conteo/);
     assert.match(js, /data-action="ask-delete-count"/);
     const sw = await (await fetch(`${ctx.base}/sw.js`)).text();
-    assert.match(sw, /supermass-inv-v8/);
+    assert.match(sw, /supermass-inv-v9/);
   } finally { await ctx.stop(); }
 });

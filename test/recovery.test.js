@@ -296,7 +296,7 @@ test('restablecer acceso por token conserva datos y deja crear contraseña con r
   }
 });
 
-test('interfaz: usuario oculto, botón Mostrar/Ocultar, ¿Olvidaste tu contraseña? y service worker v8', async () => {
+test('interfaz: usuario oculto, botón Mostrar/Ocultar, ¿Olvidaste tu contraseña? y service worker v9', async () => {
   const ctx = await boot(undefined, { adminPassword: '' });
   try {
     const html = await (await fetch(`${ctx.base}/`)).text();
@@ -321,7 +321,7 @@ test('interfaz: usuario oculto, botón Mostrar/Ocultar, ¿Olvidaste tu contrase�
     assert.match(css, /\.sr-username/);
     assert.doesNotMatch(css, /\.sr-username[^}]*display:\s*none/);
     const sw = await (await fetch(`${ctx.base}/sw.js`)).text();
-    assert.match(sw, /supermass-inv-v8/);
+    assert.match(sw, /supermass-inv-v9/);
   } finally {
     await ctx.stop();
   }

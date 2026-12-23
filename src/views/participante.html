@@ -95,6 +95,7 @@
   <div class="sheet">
     <div id="cntDesc" class="desc"></div>
     <div id="cntMeta" class="meta"></div>
+    <div id="cntPrevio" class="previo" hidden role="status"></div>
     <div id="cntEquiv" class="equiv"></div>
     <div class="modes">
       <button type="button" id="modePiezas" class="btn primary">Piezas</button>
@@ -167,6 +168,14 @@
 </div>
 
 
+
+<div id="dlgSumar" class="modal confirm-top" hidden>
+  <div class="sheet" role="alertdialog" aria-modal="true" aria-labelledby="sumarMsg">
+    <p id="sumarMsg" class="sumar-msg"></p>
+    <button id="btnSumarSi" class="btn primary block big" type="button">Sí, sumar</button>
+    <button id="btnSumarNo" class="btn ghost block" type="button">Cancelar</button>
+  </div>
+</div>
 
 <div id="toast" class="toast" hidden></div>
 <script src="/lib/html5-qrcode.min.js" defer></script>

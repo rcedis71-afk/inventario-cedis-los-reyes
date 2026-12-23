@@ -20,6 +20,9 @@ const ui = {
   flushing: false,
   hadOffline: false,
   epoch: 0,
+  conteos: {},
+  previo: null,
+  pendingSave: null,
 };
 
 function toast(message, ms = 2000) {
@@ -50,6 +53,8 @@ async function checkEpoch(session) {
   if (serverEpoch > stored) {
     const removed = await ui.queue.applyReset(serverEpoch, session?.resetAt || null);
     if (removed > 0) toast(`El administrador reinició este inventario. Se quitaron ${removed} capturas anteriores.`, 4000);
+    ui.conteos = {};
+    await ui.storage.set(`conteos:${token}`, null);
   }
   if (serverEpoch >= stored) {
     ui.epoch = serverEpoch;
@@ -65,6 +70,7 @@ async function checkParticipantClear(data) {
   const removed = await ui.queue.applyParticipantClear(clearedAt, data.participantClearedCapture);
   await ui.storage.set(`cleared:${token}`, clearedAt);
   if (removed > 0) toast(`El administrador eliminó tu conteo. Se quitaron ${removed} capturas anteriores; puedes volver a contar.`, 4500);
+  refreshCounts().catch(() => {});
 }
 
 function fmt(n) {
@@ -266,6 +272,7 @@ async function flush() {
     if (data.epoch !== undefined) await checkEpoch({ epoch: data.epoch, resetAt: data.resetAt });
     await checkParticipantClear(data);
     await ui.queue.mergeServer(data.lines || []);
+    refreshCounts().catch(() => {});
     const left = await ui.queue.pending();
     if (startedOffline && data.accepted?.length && left.length === 0) toast('¡Sincronizado! Lo que contaste sin señal ya está en el inventario.', 2500);
   } catch {
@@ -290,10 +297,123 @@ async function enterApp(profile) {
   await checkEpoch(profile.session);
   await checkParticipantClear(profile);
   await ui.queue.mergeServer(profile.lines || []);
+  await loadCachedCounts();
+  refreshCounts().catch(() => {});
   renderResults();
   await renderMine();
   await renderSync();
   flush();
+}
+
+// ---- Conteo previo: lo que ya se contó de un producto en este inventario ----
+const round3 = (n) => Math.round((Number(n) || 0) * 1000) / 1000;
+
+function localArticleCode(item) {
+  const raw = String(item.articleCode || item.article_code || '').trim();
+  if (item.manual || item.unknown) {
+    if (!raw) return noCodeKeyLocal(item.description);
+    if (ui.index?.byCode.get(raw)) return raw;
+    const hit = ui.index ? resolveCode(ui.index, raw) : null;
+    return hit ? hit.article.code : raw;
+  }
+  const hit = ui.index ? resolveCode(ui.index, raw) : null;
+  return hit ? hit.article.code : raw;
+}
+
+function noCodeKeyLocal(description) {
+  // Misma clave que el servidor para artículos sin código (SC- + huella). Se calcula si está disponible.
+  return ui.noCodeKeys?.get(String(description || '')) || `DESC:${String(description || '').trim().toUpperCase()}`;
+}
+
+async function refreshCounts() {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return false;
+  try {
+    const res = await fetch(`/api/p/${token}/conteos`, { cache: 'no-store' });
+    if (!res.ok) return false;
+    const data = await res.json();
+    ui.conteos = data.conteos || {};
+    await ui.storage.set(`conteos:${token}`, { epoch: ui.epoch, conteos: ui.conteos });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function loadCachedCounts() {
+  const cached = await ui.storage.get(`conteos:${token}`);
+  if (cached && Number(cached.epoch || 0) === Number(ui.epoch || 0)) ui.conteos = cached.conteos || {};
+  else ui.conteos = {};
+}
+
+// Suma lo contado: servidor (todas las personas / yo) + lo que está en este teléfono sin enviar.
+async function previousCount(article) {
+  const code = article.code;
+  const server = ui.conteos[code] || { total: 0, mio: 0 };
+  let pendingMine = 0;
+  const zones = new Map();
+  for (const item of await ui.queue.list()) {
+    if (item.status === 'void') continue;
+    if (localArticleCode(item) !== code) continue;
+    const qty = Number(item.qty) || 0;
+    if (item.sync !== 'synced') pendingMine += qty;
+    if (item.zone) zones.set(item.zone, (zones.get(item.zone) || 0) + qty);
+  }
+  const mio = round3((Number(server.mio) || 0) + pendingMine);
+  const total = round3((Number(server.total) || 0) + pendingMine);
+  return { total, mio, otros: round3(Math.max(0, total - mio)), zones: [...zones.entries()] };
+}
+
+function unitShort(article, qty) {
+  const unit = (article?.unit || '').toUpperCase();
+  if (unit === 'KG' || unit === 'KGS') return 'kg';
+  return qty === 1 ? 'pza' : 'pzas';
+}
+
+function boxesHint(article, qty) {
+  const packs = (article?.equivalences || []).filter((item) => Number(item.qty) > 1);
+  if (!packs.length || !(qty > 0)) return '';
+  const per = Number(packs[0].qty);
+  const boxes = qty / per;
+  if (boxes < 1) return '';
+  return ` (≈ ${fmt(boxes)} ${Math.abs(boxes - 1) < 0.001 ? 'caja' : 'cajas'} de ${fmt(per)})`;
+}
+
+function paintPrevious(article, info) {
+  const box = $('#cntPrevio');
+  if (!box) return;
+  if (!info || !(info.total > 0)) {
+    box.hidden = true;
+    box.className = 'previo';
+    box.innerHTML = '';
+    return;
+  }
+  const breakdown = info.otros > 0 && info.mio > 0
+    ? ` (tú: ${fmt(info.mio)} · otros: ${fmt(info.otros)})`
+    : (info.otros > 0 ? ' (contado por otras personas)' : '');
+  const zones = info.zones?.length
+    ? `<div class="previo-zonas">Tú lo contaste en: ${info.zones.map(([zone, qty]) => `${esc(zone)} (${fmt(qty)})`).join(', ')}</div>`
+    : '';
+  box.className = 'previo';
+  box.innerHTML = `<div class="previo-total">Ya se contó: ${fmt(info.total)} ${unitShort(article, info.total)}${esc(boxesHint(article, info.total))}${esc(breakdown)}</div>
+    ${zones}
+    <div class="previo-pregunta">¿Deseas sumar al conteo?</div>`;
+  box.hidden = false;
+}
+
+let previoSeq = 0;
+async function showPrevious(article) {
+  const seq = ++previoSeq;
+  // Primero con lo guardado (sirve sin señal), luego con datos frescos del servidor.
+  let info = await previousCount(article);
+  if (seq !== previoSeq || ui.current !== article) return;
+  ui.previo = info;
+  paintPrevious(article, info);
+  const fresh = await refreshCounts();
+  if (!fresh || seq !== previoSeq || ui.current !== article) return;
+  info = await previousCount(article);
+  if (seq !== previoSeq || ui.current !== article) return;
+  ui.previo = info;
+  paintPrevious(article, info);
 }
 
 function openCount(article, qty = 1, equivalence = null) {
@@ -308,7 +428,10 @@ function openCount(article, qty = 1, equivalence = null) {
   $('#modeCajas').hidden = packs.length === 0 && !article.unknown;
   $('#cntQty').value = qty;
   paintMode();
+  ui.previo = null;
+  paintPrevious(article, null);
   $('#dlgCount').hidden = false;
+  showPrevious(article).catch(() => {});
 }
 
 function paintMode() {
@@ -328,7 +451,7 @@ function paintMode() {
   }
 }
 
-async function saveCurrent() {
+async function saveCurrent(options = {}) {
   const article = ui.current;
   if (!article) return;
   const zone = $('#inZone').value.trim();
@@ -353,13 +476,37 @@ async function saveCurrent() {
     capturedAt: new Date().toISOString(),
     epoch: ui.epoch,
   };
+  // Si el producto ya tiene conteo previo, pedir confirmación antes de sumar.
+  if (!options.confirmed && !article.unknown) {
+    const info = await previousCount(article);
+    if (info.total > 0) {
+      ui.previo = info;
+      paintPrevious(article, info);
+      openSumConfirm(article, line, info);
+      return;
+    }
+  }
+  await commitLine(line);
+}
+
+async function commitLine(line) {
   await ui.queue.enqueue(line);
+  $('#dlgSumar').hidden = true;
   $('#dlgCount').hidden = true;
   $('#q').value = '';
   savedFeedback('✓ Guardado');
   await renderMine();
   await renderSync();
   flush();
+}
+
+function openSumConfirm(article, line, info) {
+  ui.pendingSave = { article, line };
+  const add = Number(line.qty) || 0;
+  const after = round3(info.total + add);
+  $('#sumarMsg').textContent = `Este producto ya tiene ${fmt(info.total)} ${unitShort(article, info.total)} contadas. ¿Deseas sumar ${fmt(add)} ${unitShort(article, add)} al conteo? (Quedaría en ${fmt(after)} ${unitShort(article, after)})`;
+  $('#dlgSumar').hidden = false;
+  setTimeout(() => $('#btnSumarSi').focus(), 30);
 }
 
 let unkMode = 'piezas';
@@ -496,17 +643,35 @@ function onCode(raw, fromScanner = false) {
   }
   beep(true);
   const quick = $('#scanRapido').checked && fromScanner;
+  const known = ui.conteos[hit.article.code];
+  if (quick && !(known && known.total > 0)) {
+    // También revisar lo pendiente en el teléfono antes de sumar 1 sin preguntar.
+    quickSaveIfNotCounted(hit, fromScanner);
+    return;
+  }
   if (quick) {
-    ui.current = hit.article;
-    ui.pack = hit.equivalence;
-    ui.mode = hit.equivalence ? 'cajas' : 'piezas';
-    $('#cntQty').value = 1;
-    if (fromScanner) $('#scanMsg').textContent = `+1 ${hit.article.description}`;
-    saveCurrent();
+    if (fromScanner) stopScan();
+    openCount(hit.article, 1, hit.equivalence);
     return;
   }
   if (fromScanner) stopScan();
   openCount(hit.article, 1, hit.equivalence);
+}
+
+async function quickSaveIfNotCounted(hit, fromScanner) {
+  await refreshCounts();
+  const info = await previousCount(hit.article);
+  if (info.total > 0) {
+    if (fromScanner) await stopScan();
+    openCount(hit.article, 1, hit.equivalence);
+    return;
+  }
+  ui.current = hit.article;
+  ui.pack = hit.equivalence;
+  ui.mode = hit.equivalence ? 'cajas' : 'piezas';
+  $('#cntQty').value = 1;
+  if (fromScanner) $('#scanMsg').textContent = `+1 ${hit.article.description}`;
+  saveCurrent();
 }
 
 let scanner = null;
@@ -621,7 +786,18 @@ function bind() {
     paintMode();
   });
   $('#btnSave').addEventListener('click', saveCurrent);
-  $('#btnCountClose').addEventListener('click', () => { $('#dlgCount').hidden = true; });
+  $('#btnCountClose').addEventListener('click', () => { $('#dlgCount').hidden = true; $('#dlgSumar').hidden = true; ui.pendingSave = null; });
+  $('#btnSumarSi').addEventListener('click', async () => {
+    const pending = ui.pendingSave;
+    ui.pendingSave = null;
+    if (!pending) { $('#dlgSumar').hidden = true; return; }
+    await commitLine(pending.line);
+  });
+  $('#btnSumarNo').addEventListener('click', () => {
+    // No guarda nada: se queda la tarjeta abierta para corregir o cancelar.
+    ui.pendingSave = null;
+    $('#dlgSumar').hidden = true;
+  });
   $('#btnScan').addEventListener('click', startScan);
   $('#btnScanClose').addEventListener('click', stopScan);
   $('#btnTorch').addEventListener('click', async () => {

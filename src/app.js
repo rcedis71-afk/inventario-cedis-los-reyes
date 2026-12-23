@@ -575,6 +575,11 @@ export async function createApp(options = {}) {
     res.json(await service.participantCatalog(req.params.token));
   }));
 
+  app.get('/api/p/:token/conteos', wrap(async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json(await service.participantCounts(req.params.token, String(req.query.codigo || '')));
+  }));
+
   app.post('/api/p/:token/sync', wrap(async (req, res) => {
     res.json(await service.sync(req.params.token, req.body?.lines));
   }));

@@ -516,3 +516,22 @@ form { position: relative; }
 .modal-actions { margin-top: 12px; }
 .modal-actions .btn { flex: 1 1 120px; }
 .modal-actions .btn.danger { background: var(--red); color: #fff; }
+
+/* Conteo previo al escanear o seleccionar un producto */
+.previo {
+  margin: 10px 0 6px;
+  padding: 12px 14px;
+  border: 3px solid #e0a800;
+  border-radius: 14px;
+  background: #fff3bf;
+  color: #5c4300;
+  line-height: 1.3;
+}
+.previo .previo-total { font-size: 24px; font-weight: 800; color: #7a4b00; }
+.previo .previo-detalle { font-size: 16px; font-weight: 700; margin-top: 2px; }
+.previo .previo-zonas { font-size: 14px; margin-top: 2px; }
+.previo .previo-pregunta { font-size: 19px; font-weight: 800; margin-top: 6px; color: #5c4300; }
+.previo.nuevo { border-color: #cfd8dc; background: #f4f6f7; color: #546e7a; font-weight: 700; }
+.confirm-top { z-index: 60; align-items: center; padding: 16px; }
+.confirm-top .sheet { border-radius: 18px; max-width: 460px; }
+.sumar-msg { font-size: 20px; font-weight: 800; margin: 4px 0 14px; line-height: 1.35; }

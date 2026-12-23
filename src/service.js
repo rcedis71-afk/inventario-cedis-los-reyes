@@ -1058,6 +1058,39 @@ export function createService(db, catalogRef, { sessionSecret }) {
       };
     },
 
+    // Conteos ya registrados en el inventario activo, por artículo (solo cantidades, sin costos).
+    // total = todas las personas; mio = este participante. Solo capturas activas.
+    async participantCounts(token, code = '') {
+      const ctx = await this.participantContext(token, { allowClosed: true });
+      const rows = await db.all(
+        `SELECT article_code AS code, SUM(qty) AS total,
+                SUM(CASE WHEN participant_id = ? THEN qty ELSE 0 END) AS mio
+         FROM count_lines WHERE session_id = ? AND status = 'active'
+         GROUP BY article_code`,
+        [ctx.participant.id, ctx.session.id],
+      );
+      const conteos = {};
+      for (const row of rows) {
+        const total = round3(Number(row.total) || 0);
+        if (!total) continue;
+        conteos[row.code] = { total, mio: round3(Number(row.mio) || 0) };
+      }
+      const result = { ok: true, conteos, actualizado: nowIso() };
+      const wanted = String(code || '').trim();
+      if (wanted) {
+        const current = catalog();
+        const strip = (value) => String(value || '').replace(/^0+/, '');
+        let article = current.index.byCode.get(wanted) || current.index.byBarcode.get(wanted)?.article
+          || current.index.byCode.get(strip(wanted)) || current.index.byBarcode.get(strip(wanted))?.article;
+        const articleCode = article ? article.code : wanted;
+        const hit = conteos[articleCode] || { total: 0, mio: 0 };
+        result.codigo = articleCode;
+        result.total_contado = hit.total;
+        result.mi_conteo = hit.mio;
+      }
+      return result;
+    },
+
     async participantCatalog(token) {
       await this.participantContext(token, { allowClosed: true });
       const current = catalog();
